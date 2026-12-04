@@ -112,6 +112,6 @@ fn install_menus(cx: &mut App) {
                 MenuItem::os_action(t!("menu-select-all"), bt_ui::terminal::SelectAll, OsAction::SelectAll),
             ],
         },
-        Menu { name: t!("menu-shell").into(), items: vec![MenuItem::action(t!("menu-close"), bt_ui::workspace::ClosePane)] },
+        Menu { name: t!("menu-shell").into(), items: vec![MenuItem::action(t!("tab-new"), bt_ui::workspace::NewTab), MenuItem::action(t!("menu-close"), bt_ui::workspace::ClosePane)] },
     ]);
 }

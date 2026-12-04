@@ -15,7 +15,7 @@ use crate::theme;
 
 actions!(
     text_input,
-    [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Undo, Redo, Submit]
+    [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Undo, Redo, Submit, Cancel]
 );
 
 const CONTEXT: &str = "TextInput";
@@ -40,11 +40,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", End, c),
         KeyBinding::new("cmd-right", End, c),
         KeyBinding::new("enter", Submit, c),
+        KeyBinding::new("escape", Cancel, c),
     ]);
 }
 
 pub enum InputEvent {
     Submit(String),
+    Cancel,
 }
 
 pub struct TextInput {
@@ -68,6 +70,18 @@ impl TextInput {
             last_bounds: None,
             selecting: false,
         }
+    }
+
+    /// Sustituye el contenido y lo deja seleccionado (renombrar).
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.buf.take();
+        self.buf.replace(None, text);
+        self.buf.select_all();
+        cx.notify();
+    }
+
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InputEvent::Cancel);
     }
 
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut LineBuffer)) {
@@ -250,6 +264,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::cancel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

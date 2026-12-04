@@ -174,6 +174,7 @@ pub struct TerminalView {
     /// Proceso en primer plano y cwd del shell (para la barra lateral).
     proc_name: SharedString,
     cwd: SharedString,
+    cwd_path: Option<std::path::PathBuf>,
     proc_task: Option<Task<()>>,
 
     // Render.
@@ -287,6 +288,7 @@ impl TerminalView {
             exited: None,
             proc_name: "".into(),
             cwd: "".into(),
+            cwd_path: None,
             proc_task: None,
             snap: GridSnapshot::default(),
             info: None,
@@ -340,7 +342,6 @@ impl TerminalView {
             SessionEvent::Redraw => cx.notify(),
             SessionEvent::Title(t) => {
                 self.title = t.into();
-                window.set_window_title(&self.title);
                 cx.emit(TerminalEvent::TitleChanged);
             }
             SessionEvent::ResetTitle => {
@@ -378,6 +379,26 @@ impl TerminalView {
     /// cwd del shell abreviado con `~`.
     pub fn cwd(&self) -> &SharedString {
         &self.cwd
+    }
+
+    /// La pestaña pasa a segundo plano: se libera todo el estado de dibujo (caché de filas, snapshot,
+    /// búferes). Al volver se reconstruye con un único repintado completo.
+    pub fn release_render_state(&mut self) {
+        self.cache = RowCache::default();
+        self.frame_bufs = FrameBufs::default();
+        self.snap = GridSnapshot::default();
+        self.layout = None;
+        self.force_full = true;
+    }
+
+    /// cwd real del shell (para abrir una pestaña en el mismo directorio).
+    pub fn cwd_path(&self) -> Option<&std::path::Path> {
+        self.cwd_path.as_deref()
+    }
+
+    /// `true` si hay un proceso distinto del shell en primer plano.
+    pub fn has_running_process(&self) -> bool {
+        !self.has_exited() && self.session.foreground_pid().is_some_and(|p| p != self.session.pid())
     }
 
     pub fn has_exited(&self) -> bool {
@@ -505,7 +526,9 @@ impl TerminalView {
         let shell = self.session.pid();
         let fg = self.session.foreground_pid().unwrap_or(shell);
         let name: SharedString = bt_term::procinfo::name(fg).unwrap_or_default().into();
-        let cwd: SharedString = bt_term::procinfo::cwd(shell).map(|p| abbreviate_home(&p)).unwrap_or_default().into();
+        let path = bt_term::procinfo::cwd(shell);
+        let cwd: SharedString = path.as_deref().map(abbreviate_home).unwrap_or_default().into();
+        self.cwd_path = path;
         if name != self.proc_name || cwd != self.cwd {
             self.proc_name = name;
             self.cwd = cwd;

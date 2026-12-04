@@ -17,6 +17,7 @@ pub enum Scenario {
     IdleRss,
     Startup,
     Scroll,
+    NewTab,
 }
 
 pub struct Args {
@@ -39,6 +40,7 @@ impl Args {
             "idle-rss" => Scenario::IdleRss,
             "startup" => Scenario::Startup,
             "scroll" => Scenario::Scroll,
+            "new-tab" => Scenario::NewTab,
             other => {
                 eprintln!("escenario desconocido: {other}");
                 std::process::exit(2);
@@ -59,7 +61,7 @@ impl Args {
         let (program, args) = match self.scenario {
             Scenario::Latency => ("/bin/cat".to_owned(), vec![]),
             Scenario::Throughput => ("/bin/cat".to_owned(), vec![self.file.clone().expect("--file obligatorio")]),
-            Scenario::IdleRss | Scenario::Startup => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
+            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
             // 10 000 líneas en el historial y después espera sin salir.
             Scenario::Scroll => ("/bin/sh".to_owned(), vec!["-c".to_owned(), "seq 1 10000; exec cat".to_owned()]),
         };
@@ -71,7 +73,9 @@ impl Args {
 pub fn run(args: Args, reactor: Reactor, window: WindowHandle<Workspace>, cx: &mut App) {
     let start_ns = marks::now_ns();
     // Sesiones extra sin vista (zsh -f), vivas hasta el final del escenario.
-    let extra: Vec<TermSession> = (1..args.sessions)
+    // (idle-rss con ventana abre pestañas de verdad; el resto de casos usa sesiones sueltas.)
+    let real_tabs = args.scenario == Scenario::IdleRss && !args.empty_window;
+    let extra: Vec<TermSession> = (1..if real_tabs { 1 } else { args.sessions })
         .filter_map(|_| {
             let spawn = SpawnOptions { program: Some("/bin/zsh".into()), args: vec!["-f".into()], ..Default::default() };
             let cfg = SessionConfig::new(spawn, TermSize { cols: 120, rows: 40, cell_width: 9, cell_height: 18 });
@@ -87,6 +91,7 @@ pub fn run(args: Args, reactor: Reactor, window: WindowHandle<Workspace>, cx: &m
             Scenario::Throughput => throughput(window, cx, start_ns, &mut out).await,
             Scenario::IdleRss => idle_rss(&args, window, cx, &mut out).await,
             Scenario::Startup => startup(window, cx, &mut out).await,
+            Scenario::NewTab => new_tab(window, cx, &mut out).await,
         }
         println!("{}", out.to_json(args.scenario, args.empty_window, args.sessions));
         let _ = cx.update(|cx| cx.quit());
@@ -111,6 +116,7 @@ impl Metrics {
             Scenario::IdleRss => "idle-rss",
             Scenario::Startup => "startup",
             Scenario::Scroll => "scroll",
+            Scenario::NewTab => "new-tab",
         };
         let mut j = format!("{{\"scenario\":\"{name}\",\"metrics\":{{");
         for (i, (k, v)) in self.0.iter().enumerate() {
@@ -198,6 +204,11 @@ async fn idle_rss(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncAp
     } else {
         Some(wait_first_paint(window, cx).await)
     };
+    // Pestañas reales (cada una con su vista y su PTY) hasta `--sessions` en total.
+    for _ in 1..args.sessions.min(if args.empty_window { 1 } else { usize::MAX }) {
+        let _ = window.update(cx, |ws, window, cx| ws.new_tab(window, cx));
+        sleep(cx, Duration::from_millis(100)).await;
+    }
     sleep(cx, Duration::from_secs(2)).await;
     let f0 = s.as_ref().map_or(0, |s| s.frames.load(Ordering::Relaxed));
     sleep(cx, Duration::from_secs(args.idle_secs)).await;
@@ -277,4 +288,31 @@ fn self_usage() -> (u64, i32) {
     // SAFETY: ídem para PROC_PIDTASKINFO.
     let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&mut ti as *mut libc::proc_taskinfo).cast(), size) };
     (footprint, if n == size { ti.pti_threadnum } else { -1 })
+}
+
+/// Pestaña nueva: acción (⌘T) → primer contenido pintado de la pestaña. Sin integración de shell no
+/// hay marca `133;B`; el primer frame con contenido es lo más cercano que se puede medir aquí.
+async fn new_tab(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    wait_first_paint(window, cx).await;
+    sleep(cx, Duration::from_millis(500)).await;
+    let mut ms = Vec::new();
+    for _ in 0..20 {
+        let t0 = marks::now_ns();
+        let _ = window.update(cx, |ws, window, cx| ws.new_tab(window, cx));
+        let Some(s) = stats(window, cx) else { continue };
+        let mut waited = 0;
+        while s.first_content_paint_ns.load(Ordering::Relaxed) == 0 && waited < 2000 {
+            sleep(cx, Duration::from_millis(1)).await;
+            waited += 1;
+        }
+        let first = s.first_content_paint_ns.load(Ordering::Relaxed);
+        ms.push(first.saturating_sub(t0) as f64 / 1e6);
+        sleep(cx, Duration::from_millis(200)).await;
+        let _ = window.update(cx, |ws, window, cx| ws.close_active_tab(window, cx));
+        sleep(cx, Duration::from_millis(100)).await;
+    }
+    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    out.add("new_tab_p50_ms", percentile(&ms, 0.5));
+    out.add("new_tab_p95_ms", percentile(&ms, 0.95));
+    out.add("new_tab_max_ms", ms.last().copied().unwrap_or(f64::NAN));
 }
