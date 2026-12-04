@@ -22,11 +22,13 @@ tracing-appender = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 memchr = "2.8"
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 bt-term = { path = "crates/bt-term" }
 bt-input = { path = "crates/bt-input" }
 bt-wiki = { path = "crates/bt-wiki" }
 bt-ui = { path = "crates/bt-ui" }
 bt-config = { path = "crates/bt-config" }
+bt-i18n = { path = "crates/bt-i18n" }
 
 [profile.release]
 opt-level = 3

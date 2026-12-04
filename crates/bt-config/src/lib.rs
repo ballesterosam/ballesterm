@@ -1,28 +1,67 @@
 //! Configuración (`~/.config/ballesterm/config.toml`, §6.13). Sin dependencias de GPUI (§6.2).
 //!
-//! Fase 1: se carga una vez al arrancar. Las claves desconocidas o de fases futuras se ignoran y
-//! un fichero inválido deja los valores por defecto con un aviso en el log.
+//! Las claves desconocidas o de fases futuras se ignoran. `Config::load` nunca falla (valores por
+//! defecto + aviso en el log); `Config::try_load_from` devuelve el error para la recarga en
+//! caliente, que conserva la última configuración válida.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+
+pub mod theme;
+pub mod watch;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub language: String,
+    pub window: Window,
     pub appearance: Appearance,
     pub terminal: Terminal,
     pub shell: Shell,
+    /// `"accion.id" = "cmd-shift-a"`; vacío = atajos por defecto.
+    pub keybindings: BTreeMap<String, String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             language: "system".into(),
+            window: Window::default(),
             appearance: Appearance::default(),
             terminal: Terminal::default(),
             shell: Shell::default(),
+            keybindings: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewTabCwd {
+    Current,
+    Home,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Window {
+    pub restore_session: bool,
+    pub new_tab_cwd: NewTabCwd,
+    pub confirm_close_running: bool,
+    pub left_sidebar_width: f32,
+    pub right_sidebar_width: f32,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            restore_session: true,
+            new_tab_cwd: NewTabCwd::Current,
+            confirm_close_running: true,
+            left_sidebar_width: 240.0,
+            right_sidebar_width: 320.0,
         }
     }
 }
@@ -35,27 +74,53 @@ pub enum CursorStyle {
     Underline,
 }
 
+/// `system` | `on` | `off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReduceMotion {
+    System,
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
+    /// Nombre de tema o `system` (usa `theme_light`/`theme_dark` según el aspecto del sistema).
+    pub theme: String,
+    pub theme_light: String,
+    pub theme_dark: String,
     pub font_family: String,
     pub font_size: f32,
     pub line_height: f32,
+    pub ligatures: bool,
     pub padding: f32,
     pub cursor_style: CursorStyle,
+    /// `theme` o `#RRGGBB`.
+    pub cursor_color: String,
     pub cursor_blink: bool,
+    pub background_opacity: f32,
+    pub background_blur: bool,
+    pub reduce_motion: ReduceMotion,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            // Hack si está instalada (fase 2); hasta entonces, Menlo (ADR 0001).
-            font_family: "Menlo".into(),
+            theme: "system".into(),
+            theme_light: "Catppuccin Latte".into(),
+            theme_dark: "Catppuccin Mocha".into(),
+            font_family: "Hack".into(),
             font_size: 15.0,
             line_height: 1.05,
-            padding: 8.0,
+            ligatures: false,
+            padding: 16.0,
             cursor_style: CursorStyle::Bar,
+            cursor_color: "theme".into(),
             cursor_blink: false,
+            background_opacity: 1.0,
+            background_blur: false,
+            reduce_motion: ReduceMotion::System,
         }
     }
 }
@@ -75,7 +140,10 @@ pub struct Terminal {
     pub scrollback_lines: usize,
     pub option_as_alt: OptionAsAlt,
     pub copy_on_select: bool,
+    pub dim_inactive_panes: bool,
     pub bell: String,
+    /// Shell en reserva para que la pestaña nueva abra al instante (§6.5).
+    pub prewarm: bool,
     pub confirm_multiline_paste: bool,
     pub osc52_clipboard: bool,
 }
@@ -86,7 +154,9 @@ impl Default for Terminal {
             scrollback_lines: 5000,
             option_as_alt: OptionAsAlt::None,
             copy_on_select: true,
+            dim_inactive_panes: true,
             bell: "visual".into(),
+            prewarm: true,
             confirm_multiline_paste: true,
             osc52_clipboard: false,
         }
@@ -123,16 +193,19 @@ impl Config {
     }
 
     pub fn load_from(path: &Path) -> Self {
+        Self::try_load_from(path).unwrap_or_else(|e| {
+            tracing::warn!("{}: {e}", path.display());
+            Self::default()
+        })
+    }
+
+    /// Como [`Config::load_from`] pero devuelve el error (un fichero ausente es válido = defaults).
+    /// Lo usa la recarga en caliente para conservar la última configuración válida.
+    pub fn try_load_from(path: &Path) -> Result<Self, String> {
         match std::fs::read_to_string(path) {
-            Ok(s) => Self::parse(&s).unwrap_or_else(|e| {
-                tracing::warn!("{}: {e}", path.display());
-                Self::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(e) => {
-                tracing::warn!("{}: {e}", path.display());
-                Self::default()
-            }
+            Ok(s) => Self::parse(&s).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -151,6 +224,10 @@ impl Config {
             a.line_height = Appearance::default().line_height;
         }
         a.padding = a.padding.clamp(0.0, 64.0);
+        a.background_opacity = a.background_opacity.clamp(0.1, 1.0);
+        let w = &mut self.window;
+        w.left_sidebar_width = w.left_sidebar_width.clamp(120.0, 600.0);
+        w.right_sidebar_width = w.right_sidebar_width.clamp(120.0, 800.0);
         self.terminal.scrollback_lines = self.terminal.scrollback_lines.min(MAX_SCROLLBACK);
     }
 
@@ -183,7 +260,7 @@ mod tests {
         .unwrap();
         assert_eq!(c.appearance.font_size, 13.0);
         assert_eq!(c.appearance.cursor_style, CursorStyle::Block);
-        assert_eq!(c.appearance.font_family, "Menlo");
+        assert_eq!(c.appearance.font_family, "Hack");
         assert_eq!(c.terminal.option_as_alt, OptionAsAlt::Left);
         assert_eq!(c.terminal.scrollback_lines, 5000);
         assert!(c.terminal.copy_on_select);
@@ -193,17 +270,43 @@ mod tests {
     fn unknown_keys_and_future_sections_are_ignored() {
         let c = Config::parse(
             r#"
-            [window]
-            restore_session = false
+            [history]
+            max_entries = 5
             [agents]
             enabled = ["claude"]
             [terminal]
-            prewarm = false
             scrollback_lines = 100
             "#,
         )
         .unwrap();
         assert_eq!(c.terminal.scrollback_lines, 100);
+    }
+
+    #[test]
+    fn phase2_sections() {
+        let c = Config::parse(
+            r#"
+            [window]
+            new_tab_cwd = "home"
+            left_sidebar_width = 10
+            [appearance]
+            theme = "Tokyo Night"
+            background_opacity = 5
+            reduce_motion = "on"
+            [terminal]
+            prewarm = false
+            [keybindings]
+            "pane.split_right" = "cmd-d"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.window.new_tab_cwd, NewTabCwd::Home);
+        assert_eq!(c.window.left_sidebar_width, 120.0);
+        assert_eq!(c.appearance.theme, "Tokyo Night");
+        assert_eq!(c.appearance.background_opacity, 1.0);
+        assert_eq!(c.appearance.reduce_motion, ReduceMotion::On);
+        assert!(!c.terminal.prewarm);
+        assert_eq!(c.keybindings["pane.split_right"], "cmd-d");
     }
 
     #[test]
@@ -218,6 +321,17 @@ mod tests {
     #[test]
     fn missing_file_is_default() {
         assert_eq!(Config::load_from(Path::new("/nonexistent/ballesterm.toml")), Config::default());
+    }
+
+    #[test]
+    fn try_load_reports_errors() {
+        let dir = std::env::temp_dir().join(format!("bt-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.toml");
+        std::fs::write(&p, "[appearance]\nfont_size = \"x\"").unwrap();
+        assert!(Config::try_load_from(&p).is_err());
+        assert!(Config::try_load_from(&dir.join("nope.toml")).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

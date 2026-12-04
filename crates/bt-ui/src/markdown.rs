@@ -18,7 +18,7 @@ impl MarkdownView {
     }
 }
 
-fn styled(spans: &[Span]) -> StyledText {
+fn styled(spans: &[Span], code_bg: u32) -> StyledText {
     let mut text = String::new();
     let mut hl = Vec::new();
     for s in spans {
@@ -31,7 +31,7 @@ fn styled(spans: &[Span]) -> StyledText {
                 HighlightStyle {
                     font_weight: st.bold.then_some(FontWeight::BOLD),
                     font_style: st.italic.then_some(FontStyle::Italic),
-                    background_color: st.code.then(|| Hsla::from(rgb(theme::CODE_BG))),
+                    background_color: st.code.then(|| Hsla::from(rgb(code_bg))),
                     color: st.code.then(|| Hsla::from(rgb(0xfab387))),
                     ..Default::default()
                 },
@@ -42,7 +42,8 @@ fn styled(spans: &[Span]) -> StyledText {
 }
 
 impl Render for MarkdownView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = theme::current(cx);
         div()
             .id("markdown")
             .size_full()
@@ -51,30 +52,30 @@ impl Render for MarkdownView {
             .flex()
             .flex_col()
             .gap_2()
-            .text_color(rgb(theme::FG))
+            .text_color(rgb(th.fg))
             .text_size(px(14.))
             .children(self.blocks.iter().map(|b| match b {
                 Block::Heading { level, spans } => div()
                     .mt_2()
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(match level { 1 => 22., 2 => 18., _ => 15. }))
-                    .child(styled(spans))
+                    .child(styled(spans, th.code_bg))
                     .into_any_element(),
-                Block::Paragraph(spans) => div().child(styled(spans)).into_any_element(),
+                Block::Paragraph(spans) => div().child(styled(spans, th.code_bg)).into_any_element(),
                 Block::ListItem { depth, number, spans } => div()
                     .flex()
                     .gap_2()
                     .pl(px(12. + *depth as f32 * 16.))
-                    .child(div().text_color(rgb(theme::MUTED)).child(match number {
+                    .child(div().text_color(rgb(th.muted)).child(match number {
                         Some(n) => format!("{n}."),
                         None => "•".into(),
                     }))
-                    .child(styled(spans))
+                    .child(styled(spans, th.code_bg))
                     .into_any_element(),
                 Block::Code { text, .. } => div()
                     .p_2()
                     .rounded_md()
-                    .bg(rgb(theme::CODE_BG))
+                    .bg(rgb(th.code_bg))
                     .font_family("Menlo")
                     .text_size(px(13.))
                     .child(text.clone())
@@ -82,11 +83,11 @@ impl Render for MarkdownView {
                 Block::Quote(spans) => div()
                     .pl_3()
                     .border_l_2()
-                    .border_color(rgb(theme::ACCENT))
-                    .text_color(rgb(theme::MUTED))
-                    .child(styled(spans))
+                    .border_color(rgb(th.accent))
+                    .text_color(rgb(th.muted))
+                    .child(styled(spans, th.code_bg))
                     .into_any_element(),
-                Block::Rule => div().h(px(1.)).bg(rgb(theme::BORDER)).into_any_element(),
+                Block::Rule => div().h(px(1.)).bg(rgb(th.border)).into_any_element(),
             }))
     }
 }

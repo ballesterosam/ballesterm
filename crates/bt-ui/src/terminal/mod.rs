@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bt_config::theme::{parse_hex, Theme};
 use bt_config::{Config, CursorStyle as CfgCursor, OptionAsAlt};
 use bt_term::alacritty_terminal::grid::{Dimensions, Scroll};
 use bt_term::alacritty_terminal::index::{Column, Point, Side};
@@ -42,6 +43,9 @@ pub struct TerminalSettings {
     pub padding: f32,
     pub cursor_shape: CursorShape,
     pub cursor_blink: bool,
+    /// `None` = el del tema.
+    pub cursor_color: Option<u32>,
+    pub background_opacity: f32,
     pub scrollback: usize,
     pub option_as_alt: OptionAsAlt,
     pub copy_on_select: bool,
@@ -65,6 +69,8 @@ impl TerminalSettings {
                 CfgCursor::Underline => CursorShape::Underline,
             },
             cursor_blink: c.appearance.cursor_blink,
+            cursor_color: parse_hex(&c.appearance.cursor_color),
+            background_opacity: c.appearance.background_opacity,
             scrollback: c.terminal.scrollback_lines,
             option_as_alt: c.terminal.option_as_alt,
             copy_on_select: c.terminal.copy_on_select,
@@ -75,6 +81,23 @@ impl TerminalSettings {
             shell_args: c.shell.args.clone(),
         }
     }
+}
+
+/// Fuente pedida con reserva: si la familia no está instalada (p. ej. Hack), Menlo. GPUI, en cambio,
+/// caería en una fuente proporcional. Se detecta resolviendo la fuente (no se enumeran las del
+/// sistema, que cuesta decenas de ms en el arranque): si el id resuelto es el de otra familia, falta.
+fn make_fonts(window: &Window, family: &SharedString) -> [Font; 4] {
+    let ts = window.text_system();
+    let wanted = font(family.clone());
+    let id = ts.resolve_font(&wanted);
+    let found = ts.get_font_for_id(id).is_some_and(|f| f.family == *family);
+    let base = if found { wanted } else { font("Menlo") };
+    [
+        base.clone(),
+        Font { weight: FontWeight::BOLD, ..base.clone() },
+        Font { style: FontStyle::Italic, ..base.clone() },
+        Font { weight: FontWeight::BOLD, style: FontStyle::Italic, ..base },
+    ]
 }
 
 impl Default for TerminalSettings {
@@ -143,6 +166,7 @@ pub struct TerminalView {
     spawn_opts: SpawnOptions,
     session: TermSession,
     pub(crate) palette: Arc<Palette>,
+    pub(crate) theme: Arc<Theme>,
     focus: FocusHandle,
     pub stats: Arc<FrameStats>,
     title: SharedString,
@@ -193,6 +217,7 @@ impl TerminalView {
     pub fn spawn<V: 'static>(
         reactor: &Reactor,
         settings: Rc<TerminalSettings>,
+        theme: Arc<Theme>,
         mut spawn_opts: SpawnOptions,
         window: &mut Window,
         cx: &mut Context<V>,
@@ -206,9 +231,9 @@ impl TerminalView {
         if spawn_opts.cwd.is_none() {
             spawn_opts.cwd = std::env::var_os("HOME").map(Into::into);
         }
-        let palette = Arc::new(theme::palette());
+        let palette = Arc::new(theme::palette(&theme));
         let (session, rx) = Self::start_session(reactor, &settings, &spawn_opts, &palette)?;
-        Ok(cx.new(|cx| Self::new(reactor.clone(), settings, spawn_opts, palette, session, rx, window, cx)))
+        Ok(cx.new(|cx| Self::new(reactor.clone(), settings, theme, spawn_opts, palette, session, rx, window, cx)))
     }
 
     fn start_session(
@@ -235,6 +260,7 @@ impl TerminalView {
     fn new(
         reactor: Reactor,
         settings: Rc<TerminalSettings>,
+        theme: Arc<Theme>,
         spawn_opts: SpawnOptions,
         palette: Arc<Palette>,
         session: TermSession,
@@ -242,13 +268,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let base = font(settings.font_family.clone());
-        let fonts = [
-            base.clone(),
-            Font { weight: FontWeight::BOLD, ..base.clone() },
-            Font { style: FontStyle::Italic, ..base.clone() },
-            Font { weight: FontWeight::BOLD, style: FontStyle::Italic, ..base },
-        ];
+        let fonts = make_fonts(window, &settings.font_family);
         let focus = cx.focus_handle();
         let subs = vec![
             cx.on_focus(&focus, window, |v, _, cx| v.focus_changed(true, cx)),
@@ -260,6 +280,7 @@ impl TerminalView {
             spawn_opts,
             session,
             palette,
+            theme,
             focus,
             stats: Default::default(),
             title: "".into(),
@@ -365,6 +386,49 @@ impl TerminalView {
 
     pub(crate) fn settings(&self) -> &TerminalSettings {
         &self.settings
+    }
+
+    /// Aplica una configuración o tema nuevos sin reiniciar la sesión (recarga en caliente).
+    /// Invalida métricas y cachés de forma controlada: un único repintado completo.
+    pub fn apply_settings(&mut self, settings: Rc<TerminalSettings>, theme: Arc<Theme>, window: &mut Window, cx: &mut Context<Self>) {
+        let font_changed = settings.font_family != self.settings.font_family
+            || settings.font_size != self.settings.font_size
+            || settings.line_height != self.settings.line_height;
+        let settings_padding_changed = settings.padding != self.settings.padding;
+        let family_changed = settings.font_family != self.settings.font_family;
+        let session_changed = settings.scrollback != self.settings.scrollback
+            || settings.cursor_shape != self.settings.cursor_shape
+            || settings.cursor_blink != self.settings.cursor_blink
+            || settings.osc52 != self.settings.osc52
+            || *theme != *self.theme;
+        if family_changed {
+            self.fonts = make_fonts(window, &settings.font_family);
+        }
+        if font_changed {
+            self.metrics = None;
+            self.prewarm_pending = true;
+        }
+        if *theme != *self.theme {
+            self.palette = Arc::new(theme::palette(&theme));
+            self.theme = theme;
+        }
+        self.settings = settings;
+        if session_changed {
+            let mut cfg = SessionConfig::new(self.spawn_opts.clone(), TermSize { cols: 80, rows: 24, cell_width: 9, cell_height: 18 });
+            cfg.scrollback = self.settings.scrollback;
+            cfg.palette = self.palette.clone();
+            cfg.cursor_shape = self.settings.cursor_shape;
+            cfg.cursor_blink = self.settings.cursor_blink;
+            cfg.osc52 = self.settings.osc52;
+            self.session.reconfigure(&cfg);
+        }
+        // Las filas conformadas dependen de fuente y colores: se rehacen una vez.
+        self.cache = RowCache::default();
+        self.force_full = true;
+        if font_changed || settings_padding_changed {
+            self.size = None;
+        }
+        cx.notify();
     }
 
     pub(crate) fn metrics(&mut self, window: &mut Window) -> Metrics {
@@ -1008,7 +1072,7 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .track_focus(&self.focus)
             .size_full()
-            .bg(rgb(self.palette.bg))
+            .bg(gpui::Hsla::from(rgb(self.palette.bg)).opacity(self.settings.background_opacity))
             .cursor(cursor)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
@@ -1031,10 +1095,10 @@ impl Render for TerminalView {
                         .px_2()
                         .py_1()
                         .rounded_md()
-                        .bg(rgb(theme::SURFACE))
-                        .text_color(rgb(theme::MUTED))
+                        .bg(rgb(self.theme.surface))
+                        .text_color(rgb(self.theme.muted))
                         .text_size(px(12.))
-                        .child(format!("[Process exited {code}] · ⏎ to restart · ⌘W to close")),
+                        .child(bt_i18n::t!("process-exited", code = code)),
                 )
             })
     }

@@ -1,5 +1,7 @@
 //! Modelo del editor de línea (sin GPUI). Offsets en bytes UTF-8, movimiento por grafemas.
 
+pub mod actions;
+
 use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;

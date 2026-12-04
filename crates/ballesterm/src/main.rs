@@ -8,14 +8,9 @@ mod logs;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use bt_term::Reactor;
-use bt_ui::terminal::TerminalSettings;
-use bt_ui::workspace::{self, Workspace, WorkspaceOptions, TITLEBAR_HEIGHT};
-use gpui::{
-    actions, point, prelude::*, px, size, App, Application, Bounds, KeyBinding, Menu, MenuItem, OsAction, TitlebarOptions,
-    WindowBounds, WindowOptions,
-};
-
-actions!(app, [Quit, About]);
+use bt_i18n::t;
+use bt_ui::workspace::{About, Quit, Workspace, WorkspaceOptions, TITLEBAR_HEIGHT};
+use gpui::{point, prelude::*, px, size, App, Application, Bounds, Menu, MenuItem, OsAction, TitlebarOptions, WindowBounds, WindowOptions};
 
 fn main() {
     let bench = bench::Args::parse();
@@ -32,9 +27,13 @@ fn main() {
     let reactor = Reactor::start().expect("no se pudo arrancar el reactor PTY");
 
     Application::new().run(move |cx: &mut App| {
-        bt_ui::init(cx);
-        workspace::bind_keys(cx);
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        // El bench usa los valores por defecto: no depende del config.toml del usuario.
+        if bench.is_some() {
+            bt_ui::init(cx, bt_config::Config::default(), None);
+        } else {
+            bt_ui::init(cx, bt_config::Config::load(), bt_config::Config::default_path());
+            bt_ui::settings::watch(cx);
+        }
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &About, cx| {
             let msg = format!("ballesterm {}", env!("CARGO_PKG_VERSION"));
@@ -56,15 +55,16 @@ fn main() {
         // Se instala poco después, fuera del camino del arranque.
         cx.spawn(async |cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-            let _ = cx.update(install_menus);
+            let _ = cx.update(|cx| {
+                install_menus(cx);
+                // Un cambio de idioma en caliente reescribe el menú.
+                cx.observe_global::<bt_ui::settings::Settings>(install_menus).detach();
+            });
         })
         .detach();
 
-        // El bench usa los valores por defecto: no depende del config.toml del usuario.
-        let config = if bench.is_some() { bt_config::Config::default() } else { bt_config::Config::load() };
         let opts = WorkspaceOptions {
             spawn: bench.as_ref().map(|b| b.spawn_options()).unwrap_or_default(),
-            settings: std::rc::Rc::new(TerminalSettings::from_config(&config)),
             empty: bench.as_ref().is_some_and(|b| b.empty_window),
         };
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
@@ -102,16 +102,16 @@ fn install_menus(cx: &mut App) {
     cx.set_menus(vec![
         Menu {
             name: "ballesterm".into(),
-            items: vec![MenuItem::action("About ballesterm", About), MenuItem::separator(), MenuItem::action("Quit ballesterm", Quit)],
+            items: vec![MenuItem::action(t!("menu-about"), About), MenuItem::separator(), MenuItem::action(t!("menu-quit"), Quit)],
         },
         Menu {
-            name: "Edit".into(),
+            name: t!("menu-edit").into(),
             items: vec![
-                MenuItem::os_action("Copy", bt_ui::terminal::Copy, OsAction::Copy),
-                MenuItem::os_action("Paste", bt_ui::terminal::Paste, OsAction::Paste),
-                MenuItem::os_action("Select All", bt_ui::terminal::SelectAll, OsAction::SelectAll),
+                MenuItem::os_action(t!("menu-copy"), bt_ui::terminal::Copy, OsAction::Copy),
+                MenuItem::os_action(t!("menu-paste"), bt_ui::terminal::Paste, OsAction::Paste),
+                MenuItem::os_action(t!("menu-select-all"), bt_ui::terminal::SelectAll, OsAction::SelectAll),
             ],
         },
-        Menu { name: "Shell".into(), items: vec![MenuItem::action("Close", bt_ui::workspace::ClosePane)] },
+        Menu { name: t!("menu-shell").into(), items: vec![MenuItem::action(t!("menu-close"), bt_ui::workspace::ClosePane)] },
     ]);
 }

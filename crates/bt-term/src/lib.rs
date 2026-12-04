@@ -150,7 +150,7 @@ pub struct Listener {
     id: SessionId,
     outbox: Arc<Outbox>,
     notifier: Notifier,
-    palette: Arc<Palette>,
+    palette: Arc<Mutex<Arc<Palette>>>,
     size: Arc<AtomicSize>,
 }
 
@@ -164,7 +164,8 @@ impl EventListener for Listener {
             // Colores del tema. Los redefinidos con OSC 4/10/11 los consulta `Term` antes de llegar
             // aquí solo en la UI de Alacritty; aquí se responde con el tema (limitación aceptada).
             Event::ColorRequest(index, fmt) => {
-                if let Some(c) = self.palette.by_index(index) {
+                let palette = self.palette.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(c) = palette.by_index(index) {
                     let rgb = Rgb { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 };
                     self.outbox.write(fmt(rgb).as_bytes());
                 }
@@ -226,6 +227,7 @@ pub struct TermSession {
     reactor: Reactor,
     size: Arc<AtomicSize>,
     pane_id: String,
+    palette: Arc<Mutex<Arc<Palette>>>,
 }
 
 #[derive(Clone)]
@@ -258,6 +260,15 @@ impl SessionConfig {
     }
 }
 
+fn term_config(cfg: &SessionConfig) -> Config {
+    Config {
+        scrolling_history: cfg.scrollback,
+        default_cursor_style: CursorStyle { shape: cfg.cursor_shape, blinking: cfg.cursor_blink },
+        osc52: if cfg.osc52 { Osc52::OnlyCopy } else { Osc52::Disabled },
+        ..Config::default()
+    }
+}
+
 impl TermSession {
     pub fn spawn(reactor: &Reactor, id: SessionId, cfg: &SessionConfig, notifier: Notifier) -> io::Result<Self> {
         let pane_id = pty::random_uuid();
@@ -272,19 +283,15 @@ impl TermSession {
         });
         let size = Arc::new(AtomicSize::default());
         size.store(cfg.size);
+        let palette = Arc::new(Mutex::new(cfg.palette.clone()));
         let listener = Listener {
             id,
             outbox: outbox.clone(),
             notifier: notifier.clone(),
-            palette: cfg.palette.clone(),
+            palette: palette.clone(),
             size: size.clone(),
         };
-        let config = Config {
-            scrolling_history: cfg.scrollback,
-            default_cursor_style: CursorStyle { shape: cfg.cursor_shape, blinking: cfg.cursor_blink },
-            osc52: if cfg.osc52 { Osc52::OnlyCopy } else { Osc52::Disabled },
-            ..Config::default()
-        };
+        let config = term_config(cfg);
         let term = alacritty_terminal::Term::new(config, &Dims(cfg.size), listener);
         let shared = Arc::new(Shared {
             id,
@@ -299,7 +306,13 @@ impl TermSession {
             marks: Default::default(),
         });
         reactor.register(shared.clone())?;
-        Ok(Self { shared, reactor: reactor.clone(), size, pane_id })
+        Ok(Self { shared, reactor: reactor.clone(), size, pane_id, palette })
+    }
+
+    /// Aplica en caliente tema, cursor por defecto, scrollback y OSC 52 (recarga de configuración).
+    pub fn reconfigure(&self, cfg: &SessionConfig) {
+        *self.palette.lock().unwrap_or_else(|e| e.into_inner()) = cfg.palette.clone();
+        self.shared.term.lock().set_options(term_config(cfg));
     }
 
     /// `BALLESTERM_PANE_ID` del shell de esta sesión.

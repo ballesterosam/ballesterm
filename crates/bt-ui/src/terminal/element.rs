@@ -19,7 +19,6 @@ use gpui::{
 use super::boxdraw::{self, Prim};
 use super::grid::{CellSnap, Underline, BOLD, BOX, COMBINING, ITALIC, SPACER, STRIKE, WIDE};
 use super::{Layout, Metrics, TerminalView};
-use crate::theme;
 
 /// Fila conformada: tramos `(columna inicial, línea)`.
 #[derive(Default)]
@@ -179,7 +178,7 @@ impl Element for TerminalElement {
                     len: t.len(),
                     font: view.fonts[0].clone(),
                     color: rgb(view.palette.fg).into(),
-                    background_color: Some(rgb(theme::SURFACE_HOVER).into()),
+                    background_color: Some(rgb(view.theme.surface_hover).into()),
                     underline: Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(view.palette.fg).into()), wavy: false }),
                     strikethrough: None,
                 };
@@ -200,9 +199,11 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let m = pp.metrics;
-        let (focused, bell, palette_bg) = {
+        let (focused, bell, palette_bg, theme_c) = {
             let v = self.view.read(cx);
-            (v.focus_handle_ref().is_focused(window), v.bell_flash, v.palette.bg)
+            let t = &v.theme;
+            let cursor_color = v.settings().cursor_color.unwrap_or(t.cursor);
+            (v.focus_handle_ref().is_focused(window), v.bell_flash, v.palette.bg, PaintColors { selection: t.selection, cursor_color, fg: t.fg })
         };
         let focus = self.view.read(cx).focus_handle_ref().clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
@@ -227,7 +228,7 @@ impl Element for TerminalElement {
             for (b, color) in &pp.bufs.bgs {
                 window.paint_quad(fill(*b, rgb(*color)));
             }
-            let sel: Hsla = rgb(theme::ACCENT).into();
+            let sel: Hsla = rgb(theme_c.selection).into();
             for b in &pp.bufs.sel {
                 window.paint_quad(fill(*b, sel.opacity(0.35)));
             }
@@ -244,7 +245,7 @@ impl Element for TerminalElement {
                 paint_deco(d, m, window);
             }
             if let Some(c) = &pp.cursor {
-                let color: Hsla = rgb(theme::CURSOR).into();
+                let color: Hsla = rgb(theme_c.cursor_color).into();
                 let cell = c.bounds;
                 let quad = match (c.shape, focused) {
                     (CursorShape::Underline, _) => {
@@ -266,7 +267,7 @@ impl Element for TerminalElement {
             }
         });
         if bell {
-            let c: Hsla = rgb(theme::FG).into();
+            let c: Hsla = rgb(theme_c.fg).into();
             window.paint_quad(fill(bounds, c.opacity(0.06)));
         }
 
@@ -526,8 +527,15 @@ fn layout_cells(view: &TerminalView, bufs: &mut FrameBufs, origin: gpui::Point<P
     if let Some(link) = &view.hover_link {
         let x = origin.x + m.cell_width * link.c0 as f32;
         let y = origin.y + m.line_height * link.row as f32;
-        bufs.decos.push(Deco { x, y, w: m.cell_width * (link.c1 + 1 - link.c0) as f32, color: theme::ACCENT, kind: Underline::Single, strike: false });
+        bufs.decos.push(Deco { x, y, w: m.cell_width * (link.c1 + 1 - link.c0) as f32, color: view.theme.accent, kind: Underline::Single, strike: false });
     }
+}
+
+/// Colores del tema que usa `paint`, copiados antes de entrar en las closures.
+struct PaintColors {
+    selection: u32,
+    cursor_color: u32,
+    fg: u32,
 }
 
 fn layout_selection(view: &TerminalView, bufs: &mut FrameBufs, origin: gpui::Point<Pixels>, m: Metrics) {

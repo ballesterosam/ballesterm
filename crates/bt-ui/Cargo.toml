@@ -11,5 +11,6 @@ bt-term.workspace = true
 bt-input.workspace = true
 bt-wiki.workspace = true
 bt-config.workspace = true
+bt-i18n.workspace = true
 futures = "0.3"
 tracing.workspace = true

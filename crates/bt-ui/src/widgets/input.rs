@@ -230,6 +230,7 @@ impl Focusable for TextInput {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
+        let th = theme::current(cx);
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -257,9 +258,9 @@ impl Render for TextInput {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(theme::SURFACE))
+            .bg(rgb(th.surface))
             .border_1()
-            .border_color(rgb(if focused { theme::ACCENT } else { theme::BORDER }))
+            .border_color(rgb(if focused { th.accent } else { th.border }))
             .child(TextElement { input: cx.entity() })
     }
 }
@@ -309,9 +310,10 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Prepaint {
         let input = self.input.read(cx);
+        let th = theme::current(cx);
         let style = window.text_style();
         let (text, color): (SharedString, Hsla) = if input.buf.text().is_empty() {
-            (input.placeholder.clone(), rgb(theme::MUTED).into())
+            (input.placeholder.clone(), rgb(th.muted).into())
         } else {
             (input.buf.text().to_owned().into(), style.color)
         };
@@ -332,11 +334,11 @@ impl Element for TextElement {
         let sel = input.buf.selection();
         let (selection, cursor) = if sel.is_empty() {
             let x = line.x_for_index(input.buf.cursor());
-            (None, Some(fill(Bounds::new(point(bounds.left() + x, bounds.top()), size(px(2.), bounds.size.height)), rgb(theme::CURSOR))))
+            (None, Some(fill(Bounds::new(point(bounds.left() + x, bounds.top()), size(px(2.), bounds.size.height)), rgb(th.cursor))))
         } else {
             let a = point(bounds.left() + line.x_for_index(sel.start), bounds.top());
             let b = point(bounds.left() + line.x_for_index(sel.end), bounds.bottom());
-            (Some(fill(Bounds::from_corners(a, b), Hsla::from(rgb(theme::ACCENT)).opacity(0.35))), None)
+            (Some(fill(Bounds::from_corners(a, b), Hsla::from(rgb(th.accent)).opacity(0.35))), None)
         };
         Prepaint { line: Some(line), cursor, selection }
     }

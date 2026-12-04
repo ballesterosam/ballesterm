@@ -13,6 +13,7 @@ gpui.workspace = true
 bt-ui.workspace = true
 bt-term.workspace = true
 bt-config.workspace = true
+bt-i18n.workspace = true
 libc.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
