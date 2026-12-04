@@ -1,0 +1,206 @@
+//! Escenarios autoconducidos para `ballesterm-bench` (§5.1). Cada uno imprime una línea JSON
+//! por stdout con sus métricas y cierra la app.
+
+use std::fmt::Write as _;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use bt_term::{marks, SpawnOptions};
+use bt_ui::terminal::FrameStats;
+use bt_ui::Workspace;
+use gpui::{App, AsyncApp, WindowHandle};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scenario {
+    Latency,
+    Throughput,
+    IdleRss,
+    Startup,
+}
+
+pub struct Args {
+    pub scenario: Scenario,
+    pub empty_window: bool,
+    pub keys: usize,
+    pub file: Option<String>,
+    pub idle_secs: u64,
+}
+
+impl Args {
+    pub fn parse() -> Option<Self> {
+        let argv: Vec<String> = std::env::args().collect();
+        let get = |flag: &str| argv.iter().position(|a| a == flag).and_then(|i| argv.get(i + 1)).cloned();
+        let scenario = match get("--bench")?.as_str() {
+            "latency" => Scenario::Latency,
+            "throughput" => Scenario::Throughput,
+            "idle-rss" => Scenario::IdleRss,
+            "startup" => Scenario::Startup,
+            other => {
+                eprintln!("escenario desconocido: {other}");
+                std::process::exit(2);
+            }
+        };
+        Some(Self {
+            scenario,
+            empty_window: argv.iter().any(|a| a == "--empty-window"),
+            keys: get("--keys").and_then(|v| v.parse().ok()).unwrap_or(500),
+            file: get("--file"),
+            idle_secs: get("--idle-secs").and_then(|v| v.parse().ok()).unwrap_or(10),
+        })
+    }
+
+    pub fn spawn_options(&self) -> SpawnOptions {
+        // Programas deterministas: sin dotfiles del usuario.
+        let (program, args) = match self.scenario {
+            Scenario::Latency => ("/bin/cat".to_owned(), vec![]),
+            Scenario::Throughput => ("/bin/cat".to_owned(), vec![self.file.clone().expect("--file obligatorio")]),
+            Scenario::IdleRss | Scenario::Startup => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
+        };
+        SpawnOptions { program: Some(program), args, ..Default::default() }
+    }
+}
+
+pub fn run(args: Args, window: WindowHandle<Workspace>, cx: &mut App) {
+    let start_ns = marks::now_ns();
+    cx.spawn(async move |cx| {
+        let mut out = Metrics::default();
+        match args.scenario {
+            Scenario::Latency => latency(&args, window, cx, &mut out).await,
+            Scenario::Throughput => throughput(window, cx, start_ns, &mut out).await,
+            Scenario::IdleRss => idle_rss(&args, window, cx, &mut out).await,
+            Scenario::Startup => startup(window, cx, &mut out).await,
+        }
+        println!("{}", out.to_json(args.scenario, args.empty_window));
+        let _ = cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+#[derive(Default)]
+struct Metrics(Vec<(&'static str, f64)>);
+
+impl Metrics {
+    fn add(&mut self, k: &'static str, v: f64) {
+        self.0.push((k, v));
+    }
+
+    fn to_json(&self, s: Scenario, empty: bool) -> String {
+        let name = match s {
+            Scenario::Latency => "latency",
+            Scenario::Throughput => "throughput",
+            Scenario::IdleRss if empty => "idle-rss-empty",
+            Scenario::IdleRss => "idle-rss",
+            Scenario::Startup => "startup",
+        };
+        let mut j = format!("{{\"scenario\":\"{name}\",\"metrics\":{{");
+        for (i, (k, v)) in self.0.iter().enumerate() {
+            let _ = write!(j, "{}\"{k}\":{v:.4}", if i > 0 { "," } else { "" });
+        }
+        j.push_str("}}");
+        j
+    }
+}
+
+async fn sleep(cx: &AsyncApp, d: Duration) {
+    cx.background_executor().timer(d).await;
+}
+
+fn stats(window: WindowHandle<Workspace>, cx: &mut AsyncApp) -> Option<std::sync::Arc<FrameStats>> {
+    window.read_with(cx, |ws, cx| ws.terminal().map(|t| t.read(cx).stats.clone())).ok().flatten()
+}
+
+async fn wait_first_paint(window: WindowHandle<Workspace>, cx: &mut AsyncApp) -> std::sync::Arc<FrameStats> {
+    let s = stats(window, cx).expect("sin terminal");
+    while s.first_content_paint_ns.load(Ordering::Relaxed) == 0 && s.frames.load(Ordering::Relaxed) == 0 {
+        sleep(cx, Duration::from_millis(5)).await;
+    }
+    s
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let i = ((sorted.len() - 1) as f64 * p).round() as usize;
+    sorted[i]
+}
+
+async fn latency(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    let s = wait_first_paint(window, cx).await;
+    sleep(cx, Duration::from_millis(300)).await;
+    for i in 0..args.keys {
+        // Una línea por cada 60 teclas para no medir solo el wrap.
+        let key: &[u8] = if i % 60 == 59 { b"\r" } else { b"x" };
+        let _ = window.update(cx, |ws, _, cx| ws.terminal().unwrap().read(cx).session().write(key));
+        sleep(cx, Duration::from_millis(20)).await;
+    }
+    sleep(cx, Duration::from_millis(100)).await;
+    let samples = std::mem::take(&mut *s.samples.lock().unwrap());
+    let mut paint: Vec<f64> = samples.iter().map(|x| x.paint_ns as f64 / 1e6).collect();
+    let mut echo: Vec<f64> = samples.iter().map(|x| x.echo_ns as f64 / 1e6).collect();
+    paint.sort_by(f64::total_cmp);
+    echo.sort_by(f64::total_cmp);
+    out.add("samples", paint.len() as f64);
+    out.add("key_to_paint_p50_ms", percentile(&paint, 0.50));
+    out.add("key_to_paint_p95_ms", percentile(&paint, 0.95));
+    out.add("key_to_paint_p99_ms", percentile(&paint, 0.99));
+    out.add("key_to_paint_max_ms", paint.last().copied().unwrap_or(f64::NAN));
+    out.add("key_to_echo_p50_ms", percentile(&echo, 0.50));
+    out.add("key_to_echo_p99_ms", percentile(&echo, 0.99));
+}
+
+async fn throughput(window: WindowHandle<Workspace>, cx: &mut AsyncApp, start_ns: u64, out: &mut Metrics) {
+    let s = stats(window, cx).expect("sin terminal");
+    loop {
+        let done = window.read_with(cx, |ws, cx| ws.terminal().unwrap().read(cx).session().has_exited()).unwrap_or(true);
+        if done {
+            break;
+        }
+        sleep(cx, Duration::from_millis(2)).await;
+    }
+    let end = marks::now_ns();
+    out.add("total_s", (end - start_ns) as f64 / 1e9);
+    out.add("frames", s.frames.load(Ordering::Relaxed) as f64);
+    out.add("max_frame_gap_ms", s.max_frame_gap_ns.load(Ordering::Relaxed) as f64 / 1e6);
+}
+
+async fn idle_rss(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    let s = if args.empty_window {
+        sleep(cx, Duration::from_millis(500)).await;
+        None
+    } else {
+        Some(wait_first_paint(window, cx).await)
+    };
+    sleep(cx, Duration::from_secs(2)).await;
+    let f0 = s.as_ref().map_or(0, |s| s.frames.load(Ordering::Relaxed));
+    sleep(cx, Duration::from_secs(args.idle_secs)).await;
+    let f1 = s.as_ref().map_or(0, |s| s.frames.load(Ordering::Relaxed));
+    let (footprint, threads) = self_usage();
+    out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
+    out.add("threads", threads as f64);
+    out.add("idle_frames", (f1 - f0) as f64);
+}
+
+async fn startup(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    let s = stats(window, cx).expect("sin terminal");
+    while s.first_content_paint_ns.load(Ordering::Relaxed) == 0 {
+        sleep(cx, Duration::from_millis(1)).await;
+    }
+    let t0 = std::env::var("BALLESTERM_BENCH_T0").ok().and_then(|v| v.parse::<u64>().ok());
+    let first = s.first_content_paint_ns.load(Ordering::Relaxed);
+    out.add("to_first_prompt_ms", t0.map_or(f64::NAN, |t0| first.saturating_sub(t0) as f64 / 1e6));
+}
+
+/// `phys_footprint` (lo que muestra Activity Monitor) y número de hilos del proceso.
+fn self_usage() -> (u64, i32) {
+    let pid = std::process::id() as libc::c_int;
+    let mut ri: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    // SAFETY: buffer del tamaño correcto para RUSAGE_INFO_V2.
+    let r = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&mut ri as *mut libc::rusage_info_v2).cast()) };
+    let footprint = if r == 0 { ri.ri_phys_footprint } else { 0 };
+    let mut ti: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    // SAFETY: ídem para PROC_PIDTASKINFO.
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&mut ti as *mut libc::proc_taskinfo).cast(), size) };
+    (footprint, if n == size { ti.pti_threadnum } else { -1 })
+}

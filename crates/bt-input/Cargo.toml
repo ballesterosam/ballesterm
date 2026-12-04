@@ -1,0 +1,9 @@
+[package]
+name = "bt-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+unicode-segmentation.workspace = true
