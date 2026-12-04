@@ -4,6 +4,7 @@
 //! wiki, markdown y el campo de entrada siguen en el crate (`markdown`, `widgets::input`) pero no se
 //! enlazan hasta sus fases (3 y 5).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use bt_i18n::t;
@@ -14,6 +15,7 @@ use gpui::{
 };
 use bt_config::NewTabCwd;
 
+use crate::pane_tree::{Axis, Dir, Node, PaneId, PaneTree, RESIZE_STEP};
 use crate::settings::{self, FontAdjust, Settings};
 use crate::terminal::{TerminalEvent, TerminalView};
 use crate::widgets::input::{InputEvent, TextInput};
@@ -23,7 +25,8 @@ actions!(
     workspace,
     [
         ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
-        MoveTabDown, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, GotoTab9
+        MoveTabDown, SplitRight, SplitDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPaneDown, ResizePaneLeft, ResizePaneRight,
+        ResizePaneUp, ResizePaneDown, ZoomPane, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, GotoTab9
     ]
 );
 
@@ -36,12 +39,42 @@ pub struct WorkspaceOptions {
     pub empty: bool,
 }
 
+struct Pane {
+    terminal: Entity<TerminalView>,
+    _subs: Vec<Subscription>,
+}
+
 struct Tab {
     id: u64,
-    terminal: Entity<TerminalView>,
     /// Nombre puesto por el usuario (sustituye al automático).
     name: Option<SharedString>,
-    _sub: Subscription,
+    tree: PaneTree,
+    panes: HashMap<PaneId, Pane>,
+    active_pane: PaneId,
+    zoomed: Option<PaneId>,
+}
+
+impl Tab {
+    fn terminal(&self) -> &Entity<TerminalView> {
+        &self.panes[&self.active_pane].terminal
+    }
+
+    fn any_running(&self, cx: &App) -> bool {
+        self.panes.values().any(|p| p.terminal.read(cx).has_running_process())
+    }
+}
+
+/// Separador arrastrado (el fantasma del arrastre no dibuja nada).
+#[derive(Clone)]
+struct DividerDrag {
+    split: u64,
+    axis: Axis,
+}
+
+impl Render for DividerDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
 }
 
 /// Pestaña arrastrada en la barra lateral (también hace de vista del fantasma).
@@ -121,28 +154,54 @@ impl Workspace {
 
     /// Terminal de la pestaña activa.
     pub fn terminal(&self) -> Option<&Entity<TerminalView>> {
-        self.tabs.get(self.active).map(|t| &t.terminal)
+        self.tabs.get(self.active).map(Tab::terminal)
     }
 
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }
 
-    fn add_tab(&mut self, spawn: SpawnOptions, window: &mut Window, cx: &mut Context<Self>) -> std::io::Result<()> {
+    /// Paneles de la pestaña activa.
+    pub fn pane_count(&self) -> usize {
+        self.tabs.get(self.active).map_or(0, |t| t.tree.len())
+    }
+
+    /// El panel activo está ampliado (zoom).
+    pub fn is_zoomed(&self) -> bool {
+        self.tabs.get(self.active).is_some_and(|t| t.zoomed.is_some())
+    }
+
+    /// Crea la vista de terminal de un panel (PTY incluido) y engancha sus eventos.
+    fn spawn_pane(&mut self, spawn: SpawnOptions, window: &mut Window, cx: &mut Context<Self>) -> std::io::Result<(PaneId, Pane)> {
         let s = Settings::get(cx);
         let (terminal_settings, theme) = (s.terminal.clone(), s.theme.clone());
         let terminal = TerminalView::spawn(&self.reactor, terminal_settings, theme, spawn, window, cx)?;
-        let id = self.next_id;
+        let pane_id = self.next_id;
         self.next_id += 1;
-        let sub = cx.subscribe_in(&terminal, window, move |ws, _, ev, window, cx| {
+        let title = cx.subscribe_in(&terminal, window, move |ws, _, ev, window, cx| {
             if let TerminalEvent::TitleChanged = ev {
-                ws.sync_window_title(id, window, cx);
+                ws.sync_window_title(pane_id, window, cx);
             }
             cx.notify();
         });
+        // El foco (clic o atajo) decide el panel activo: atenúa los demás y recibe los atajos de panel.
+        let focus = cx.on_focus_in(&terminal.focus_handle(cx), window, move |ws, _, cx| {
+            if let Some(tab) = ws.tabs.iter_mut().find(|t| t.panes.contains_key(&pane_id)) {
+                tab.active_pane = pane_id;
+                cx.notify();
+            }
+        });
+        Ok((pane_id, Pane { terminal, _subs: vec![title, focus] }))
+    }
+
+    fn add_tab(&mut self, spawn: SpawnOptions, window: &mut Window, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let (pane_id, pane) = self.spawn_pane(spawn, window, cx)?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let tab = Tab { id, name: None, tree: PaneTree::new(pane_id), panes: HashMap::from([(pane_id, pane)]), active_pane: pane_id, zoomed: None };
         // La pestaña nueva se coloca justo después de la activa.
         let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
-        self.tabs.insert(at, Tab { id, terminal, name: None, _sub: sub });
+        self.tabs.insert(at, tab);
         self.activate(at, window, cx);
         Ok(())
     }
@@ -167,19 +226,22 @@ impl Workspace {
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
         if let Some(prev) = self.tabs.get(self.active).filter(|p| p.id != tab.id) {
-            prev.terminal.update(cx, |t, _| t.release_render_state());
+            for p in prev.panes.values() {
+                p.terminal.update(cx, |t, _| t.release_render_state());
+            }
         }
         self.active = ix;
         self.renaming = None;
         self.menu = None;
-        window.focus(&tab.terminal.focus_handle(cx));
-        let id = tab.id;
+        window.focus(&tab.terminal().focus_handle(cx));
+        let id = tab.active_pane;
         self.sync_window_title(id, window, cx);
         cx.notify();
     }
 
-    fn sync_window_title(&self, id: u64, window: &mut Window, cx: &App) {
-        if self.tabs.get(self.active).is_some_and(|t| t.id == id) {
+    /// Título de la ventana = el de la pestaña activa, si cambió el panel activo de esa pestaña.
+    fn sync_window_title(&self, pane: PaneId, window: &mut Window, cx: &App) {
+        if self.tabs.get(self.active).is_some_and(|t| t.active_pane == pane) {
             window.set_window_title(&self.tab_title_at(self.active, cx));
         }
     }
@@ -188,25 +250,31 @@ impl Workspace {
         self.tabs.iter().position(|t| t.id == id)
     }
 
+    /// Ejecuta `f` ya, o tras confirmar si `running` y la configuración lo pide. Un solo aviso a la vez.
+    fn confirm_then(&mut self, running: bool, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        if !(running && Settings::get(cx).config.window.confirm_close_running) {
+            return f(self, window, cx);
+        }
+        let (msg, ok, cancel) = (t!("confirm-close-running"), t!("confirm-ok"), t!("confirm-cancel"));
+        let answer = window.prompt(PromptLevel::Warning, &msg, None, &[ok.as_str(), cancel.as_str()], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |ws, window, cx| f(ws, window, cx));
+            }
+        })
+        .detach();
+    }
+
     /// Cierra la pestaña `ix`; pide confirmación si hay un proceso vivo (salvo `force`).
     fn close_tab(&mut self, ix: usize, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
-        let confirm = Settings::get(cx).config.window.confirm_close_running;
-        if !force && confirm && tab.terminal.read(cx).has_running_process() {
-            let id = tab.id;
-            let (msg, ok, cancel) = (t!("confirm-close-running"), t!("confirm-ok"), t!("confirm-cancel"));
-            let answer = window.prompt(PromptLevel::Warning, &msg, None, &[ok.as_str(), cancel.as_str()], cx);
-            cx.spawn_in(window, async move |this, cx| {
-                if answer.await == Ok(0) {
-                    let _ = this.update_in(cx, |ws, window, cx| {
-                        if let Some(ix) = ws.index_of(id) {
-                            ws.close_tab(ix, true, window, cx);
-                        }
-                    });
+        if !force {
+            let (id, running) = (tab.id, tab.any_running(cx));
+            return self.confirm_then(running, window, cx, move |ws, window, cx| {
+                if let Some(ix) = ws.index_of(id) {
+                    ws.close_tab(ix, true, window, cx);
                 }
-            })
-            .detach();
-            return;
+            });
         }
         self.tabs.remove(ix);
         if self.tabs.is_empty() {
@@ -224,20 +292,19 @@ impl Workspace {
     }
 
     fn close_others(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let others: Vec<u64> = self.tabs.iter().map(|t| t.id).filter(|&i| i != id).collect();
-        for other in others {
-            if let Some(ix) = self.index_of(other) {
-                self.close_tab(ix, false, window, cx);
+        let running = self.tabs.iter().filter(|t| t.id != id).any(|t| t.any_running(cx));
+        self.confirm_then(running, window, cx, move |ws, window, cx| {
+            let active_id = ws.tabs.iter().find(|t| t.id == id).map(|t| t.id);
+            ws.tabs.retain(|t| t.id == id);
+            if active_id.is_some() {
+                ws.activate(0, window, cx);
             }
-        }
-        if let Some(ix) = self.index_of(id) {
-            self.activate(ix, window, cx);
-        }
+        });
     }
 
     fn duplicate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
-        let cwd = self.tabs[ix].terminal.read(cx).cwd_path().map(Into::into);
+        let cwd = self.tabs[ix].terminal().read(cx).cwd_path().map(Into::into);
         let name = self.tabs[ix].name.clone();
         self.active = ix;
         self.open_tab_in(cwd, window, cx);
@@ -279,6 +346,154 @@ impl Workspace {
         }
     }
 
+    // --- Paneles ---------------------------------------------------------------------------------
+
+    fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let (target, cwd) = (tab.active_pane, tab.terminal().read(cx).cwd_path().map(Into::into));
+        let mut spawn = self.spawn.clone();
+        spawn.cwd = cwd.or(spawn.cwd);
+        let (new_id, pane) = match self.spawn_pane(spawn, window, cx) {
+            Ok(p) => p,
+            Err(e) => return tracing::error!("no se pudo dividir el panel: {e}"),
+        };
+        let tab = &mut self.tabs[self.active];
+        if !tab.tree.split(target, axis, new_id) {
+            return;
+        }
+        tab.panes.insert(new_id, pane);
+        tab.active_pane = new_id;
+        tab.zoomed = None;
+        window.focus(&tab.terminal().focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Cierra el panel activo; si era el único, cierra la pestaña.
+    fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        if tab.tree.len() <= 1 {
+            return self.close_tab(self.active, false, window, cx);
+        }
+        let (tab_id, pane_id) = (tab.id, tab.active_pane);
+        let running = tab.terminal().read(cx).has_running_process();
+        self.confirm_then(running, window, cx, move |ws, window, cx| {
+            let Some(ix) = ws.index_of(tab_id) else { return };
+            let tab = &mut ws.tabs[ix];
+            let Some(next) = tab.tree.close(pane_id) else { return };
+            tab.panes.remove(&pane_id);
+            tab.active_pane = next;
+            if tab.zoomed == Some(pane_id) {
+                tab.zoomed = None;
+            }
+            if ix == ws.active {
+                window.focus(&ws.tabs[ix].terminal().focus_handle(cx));
+            }
+            cx.notify();
+        });
+    }
+
+    fn focus_dir(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        // ⌘⌥↑/↓ también mueve pestañas: con un solo panel se interpreta así.
+        if tab.tree.len() == 1 {
+            match dir {
+                Dir::Up => self.move_active(-1, cx),
+                Dir::Down => self.move_active(1, cx),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(next) = tab.tree.neighbor(tab.active_pane, dir) {
+            tab.active_pane = next;
+            tab.zoomed = tab.zoomed.map(|_| next);
+            window.focus(&tab.terminal().focus_handle(cx));
+            cx.notify();
+        }
+    }
+
+    fn resize_dir(&mut self, dir: Dir, cx: &mut Context<Self>) {
+        if self.tabs.get_mut(self.active).is_some_and(|t| t.tree.resize(t.active_pane, dir, RESIZE_STEP)) {
+            cx.notify();
+        }
+    }
+
+    fn toggle_zoom(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.tree.len() > 1) {
+            tab.zoomed = if tab.zoomed.is_some() { None } else { Some(tab.active_pane) };
+            cx.notify();
+        }
+    }
+
+    fn pane_area(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(tab) = self.tabs.get(self.active) else { return div().into_any_element() };
+        let s = Settings::get(cx);
+        let (th, dim) = (s.theme.clone(), s.config.terminal.dim_inactive_panes && tab.tree.len() > 1);
+        match tab.zoomed.filter(|z| tab.panes.contains_key(z)) {
+            Some(z) => self.pane_view(tab, z, &th, false, cx),
+            None => self.node_view(tab, &tab.tree.root, &th, dim, cx),
+        }
+    }
+
+    fn pane_view(&self, tab: &Tab, id: PaneId, th: &bt_config::theme::Theme, dim: bool, _: &mut Context<Self>) -> gpui::AnyElement {
+        let inactive = dim && tab.active_pane != id;
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .child(tab.panes[&id].terminal.clone())
+            // Atenuación 70 %: velo del color de fondo sobre los paneles sin foco (no captura el ratón).
+            .when(inactive, |d| d.child(div().absolute().size_full().bg(tint(th.bg, 0.3))))
+            .into_any_element()
+    }
+
+    fn node_view(&self, tab: &Tab, node: &Node, th: &bt_config::theme::Theme, dim: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (split, axis, ratio, a, b) = match node {
+            Node::Leaf(id) => return self.pane_view(tab, *id, th, dim, cx),
+            Node::Split { id, axis, ratio, a, b } => (*id, *axis, *ratio, a, b),
+        };
+        let (first, second) = (self.node_view(tab, a, th, dim, cx), self.node_view(tab, b, th, dim, cx));
+        let horizontal = axis == Axis::Horizontal;
+        let line = th.border;
+        let divider = div()
+            .id(("divider", split as usize))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(horizontal, |d| d.w(px(5.)).h_full().cursor_col_resize())
+            .when(!horizontal, |d| d.h(px(5.)).w_full().flex_col().cursor_row_resize())
+            .child(div().when(horizontal, |d| d.w(px(1.)).h_full()).when(!horizontal, |d| d.h(px(1.)).w_full()).bg(rgb(line)))
+            .on_drag(DividerDrag { split, axis }, |d, _, _, cx| cx.new(|_| d.clone()))
+            // Doble clic: reparte a partes iguales.
+            .on_mouse_down(MouseButton::Left, cx.listener(move |ws, ev: &gpui::MouseDownEvent, _, cx| {
+                if let (2, Some(t)) = (ev.click_count, ws.tabs.get_mut(ws.active)) {
+                    t.tree.equalize(split);
+                    cx.notify();
+                }
+            }));
+        div()
+            .id(("split", split as usize))
+            .size_full()
+            .flex()
+            .when(!horizontal, |d| d.flex_col())
+            .on_drag_move(cx.listener(move |ws, ev: &gpui::DragMoveEvent<DividerDrag>, _, cx| {
+                let drag = ev.drag(cx);
+                if drag.split != split {
+                    return;
+                }
+                let (pos, b) = (ev.event.position, ev.bounds);
+                let r = if drag.axis == Axis::Horizontal { (pos.x - b.left()) / b.size.width } else { (pos.y - b.top()) / b.size.height };
+                if let Some(t) = ws.tabs.get_mut(ws.active) {
+                    t.tree.set_ratio(split, r);
+                    cx.notify();
+                }
+            }))
+            .child(div().when(horizontal, |d| d.w(gpui::relative(ratio)).h_full()).when(!horizontal, |d| d.h(gpui::relative(ratio)).w_full()).min_w_0().min_h_0().child(first))
+            .child(divider)
+            .child(div().flex_1().min_w_0().min_h_0().child(second))
+            .into_any_element()
+    }
+
     fn start_rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
         self.menu = None;
@@ -297,7 +512,10 @@ impl Workspace {
             if let Some(t) = ws.terminal() {
                 window.focus(&t.focus_handle(cx));
             }
-            ws.sync_window_title(id, window, cx);
+            let pane = ws.tabs.get(ws.active).map(|t| t.active_pane);
+            if let Some(pane) = pane {
+                ws.sync_window_title(pane, window, cx);
+            }
             cx.notify();
         });
         window.focus(&input.focus_handle(cx));
@@ -310,9 +528,9 @@ impl Workspace {
         let s = Settings::get(cx);
         window_background(window, s);
         let (terminal_settings, theme) = (s.terminal.clone(), s.theme.clone());
-        for tab in &self.tabs {
+        for pane in self.tabs.iter().flat_map(|t| t.panes.values()) {
             let (ts, th) = (terminal_settings.clone(), theme.clone());
-            tab.terminal.update(cx, |t, cx| t.apply_settings(ts, th, window, cx));
+            pane.terminal.update(cx, |t, cx| t.apply_settings(ts, th, window, cx));
         }
         self.show_toast_if_new(cx);
         cx.notify();
@@ -342,7 +560,7 @@ impl Workspace {
         if let Some(n) = &tab.name {
             return n.clone();
         }
-        let t = tab.terminal.read(cx);
+        let t = tab.terminal().read(cx);
         [t.title(), t.process_name()].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| t!("tab-default-title").into())
     }
 
@@ -415,7 +633,7 @@ impl Workspace {
         let tab = &self.tabs[ix];
         let (id, active) = (tab.id, ix == self.active);
         let title = self.tab_title_at(ix, cx);
-        let sub = tab.terminal.read(cx).cwd().clone();
+        let sub = tab.terminal().read(cx).cwd().clone();
         let group: SharedString = format!("tab-{id}").into();
         let (hover, fg, muted, accent) = (th.surface_hover, th.fg, th.muted, th.accent);
         let label = match &self.renaming {
@@ -585,8 +803,19 @@ impl Render for Workspace {
             }))
             // Una sola pestaña y un panel: cerrar el panel cierra la ventana (y la app).
             .on_action(cx.listener(|ws, _: &NewTab, window, cx| ws.new_tab(window, cx)))
-            // Un panel por pestaña (hasta la Fase 2c): cerrar el panel cierra la pestaña.
-            .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_tab(ws.active, false, window, cx)))
+            // ⌘W cierra el panel activo (y la pestaña si era el último).
+            .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_pane(window, cx)))
+            .on_action(cx.listener(|ws, _: &SplitRight, window, cx| ws.split(Axis::Horizontal, window, cx)))
+            .on_action(cx.listener(|ws, _: &SplitDown, window, cx| ws.split(Axis::Vertical, window, cx)))
+            .on_action(cx.listener(|ws, _: &FocusPaneLeft, window, cx| ws.focus_dir(Dir::Left, window, cx)))
+            .on_action(cx.listener(|ws, _: &FocusPaneRight, window, cx| ws.focus_dir(Dir::Right, window, cx)))
+            .on_action(cx.listener(|ws, _: &FocusPaneUp, window, cx| ws.focus_dir(Dir::Up, window, cx)))
+            .on_action(cx.listener(|ws, _: &FocusPaneDown, window, cx| ws.focus_dir(Dir::Down, window, cx)))
+            .on_action(cx.listener(|ws, _: &ResizePaneLeft, _, cx| ws.resize_dir(Dir::Left, cx)))
+            .on_action(cx.listener(|ws, _: &ResizePaneRight, _, cx| ws.resize_dir(Dir::Right, cx)))
+            .on_action(cx.listener(|ws, _: &ResizePaneUp, _, cx| ws.resize_dir(Dir::Up, cx)))
+            .on_action(cx.listener(|ws, _: &ResizePaneDown, _, cx| ws.resize_dir(Dir::Down, cx)))
+            .on_action(cx.listener(|ws, _: &ZoomPane, _, cx| ws.toggle_zoom(cx)))
             .on_action(cx.listener(|ws, _: &CloseTab, window, cx| ws.close_tab(ws.active, false, window, cx)))
             .on_action(cx.listener(|ws, _: &CloseOtherTabs, window, cx| {
                 if let Some(id) = ws.tabs.get(ws.active).map(|t| t.id) {
@@ -617,7 +846,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .when(self.sidebar, |d| d.child(self.sidebar(cx)))
-                    .child(div().flex_1().min_w_0().h_full().when_some(self.terminal().cloned(), |d, t| d.child(t))),
+                    .child(div().flex_1().min_w_0().h_full().child(self.pane_area(cx))),
             )
             .children(self.context_menu(cx))
             .children(self.toast_view(cx))

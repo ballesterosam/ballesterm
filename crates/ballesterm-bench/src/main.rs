@@ -17,7 +17,7 @@ const WINDOW: usize = 5;
 /// Métricas que bloquean con el umbral del 5 %: las estables entre ejecuciones de la misma build.
 /// El resto (RSS con terminal, eco en µs, máximos, hueco de frames, hilos) es informativo: su ruido
 /// supera el 5 % sin cambios de código (ADR 0001).
-const GATED: [(&str, &str); 7] = [
+const GATED: [(&str, &str); 9] = [
     ("latency", "key_to_paint_p95_ms"),
     ("latency", "key_to_paint_p99_ms"),
     ("startup", "to_first_prompt_ms"),
@@ -26,6 +26,9 @@ const GATED: [(&str, &str); 7] = [
     // 0 frames en reposo = 0 % de CPU (§5): cualquier frame es regresión.
     ("idle-rss", "idle_frames"),
     ("idle-rss-empty", "idle_frames"),
+    // Los atajos de panel deben funcionar de extremo a extremo y no dejar frames en reposo.
+    ("panes", "failures"),
+    ("panes", "idle_frames"),
 ];
 
 fn gated(scenario: &str, metric: &str) -> bool {
@@ -46,7 +49,7 @@ fn main() {
     let label = get("--label").unwrap_or_else(|| "native-system".into());
     let code = match argv.first().map(String::as_str) {
         Some("run") => {
-            let all = ["startup", "idle-rss", "idle-rss-empty", "idle-rss-10", "latency", "throughput", "scroll", "new-tab"];
+            let all = ["startup", "idle-rss", "idle-rss-empty", "idle-rss-10", "latency", "throughput", "scroll", "new-tab", "panes"];
             let scenarios = match get("--scenario").as_deref() {
                 None | Some("all") => all.iter().map(|s| s.to_string()).collect(),
                 Some(s) => vec![s.to_owned()],

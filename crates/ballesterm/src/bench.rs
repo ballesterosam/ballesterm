@@ -18,6 +18,7 @@ pub enum Scenario {
     Startup,
     Scroll,
     NewTab,
+    Panes,
 }
 
 pub struct Args {
@@ -41,6 +42,7 @@ impl Args {
             "startup" => Scenario::Startup,
             "scroll" => Scenario::Scroll,
             "new-tab" => Scenario::NewTab,
+            "panes" => Scenario::Panes,
             other => {
                 eprintln!("escenario desconocido: {other}");
                 std::process::exit(2);
@@ -61,7 +63,7 @@ impl Args {
         let (program, args) = match self.scenario {
             Scenario::Latency => ("/bin/cat".to_owned(), vec![]),
             Scenario::Throughput => ("/bin/cat".to_owned(), vec![self.file.clone().expect("--file obligatorio")]),
-            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
+            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
             // 10 000 líneas en el historial y después espera sin salir.
             Scenario::Scroll => ("/bin/sh".to_owned(), vec!["-c".to_owned(), "seq 1 10000; exec cat".to_owned()]),
         };
@@ -92,6 +94,7 @@ pub fn run(args: Args, reactor: Reactor, window: WindowHandle<Workspace>, cx: &m
             Scenario::IdleRss => idle_rss(&args, window, cx, &mut out).await,
             Scenario::Startup => startup(window, cx, &mut out).await,
             Scenario::NewTab => new_tab(window, cx, &mut out).await,
+            Scenario::Panes => panes(window, cx, &mut out).await,
         }
         println!("{}", out.to_json(args.scenario, args.empty_window, args.sessions));
         let _ = cx.update(|cx| cx.quit());
@@ -117,6 +120,7 @@ impl Metrics {
             Scenario::Startup => "startup",
             Scenario::Scroll => "scroll",
             Scenario::NewTab => "new-tab",
+            Scenario::Panes => "panes",
         };
         let mut j = format!("{{\"scenario\":\"{name}\",\"metrics\":{{");
         for (i, (k, v)) in self.0.iter().enumerate() {
@@ -315,4 +319,56 @@ async fn new_tab(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut M
     out.add("new_tab_p50_ms", percentile(&ms, 0.5));
     out.add("new_tab_p95_ms", percentile(&ms, 0.95));
     out.add("new_tab_max_ms", ms.last().copied().unwrap_or(f64::NAN));
+}
+
+/// Conduce los atajos de panel por el despacho de acciones de GPUI (extremo a extremo): divide,
+/// mueve el foco, amplía, redimensiona y cierra, comprobando el número de paneles en cada paso.
+/// Después mide que no queden frames en reposo.
+async fn panes(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    use bt_ui::workspace::*;
+    wait_first_paint(window, cx).await;
+    sleep(cx, Duration::from_millis(300)).await;
+    let mut failures = 0u32;
+    let mut step = |name: &str, want: usize, zoom: Option<bool>, got: (usize, bool)| {
+        if got.0 != want || zoom.is_some_and(|z| z != got.1) {
+            eprintln!("panes: «{name}»: paneles {} (esperado {want}), zoom {}", got.0, got.1);
+            failures += 1;
+        }
+    };
+    macro_rules! act {
+        ($a:expr) => {{
+            let _ = window.update(cx, |_, window, cx| window.dispatch_action(Box::new($a), cx));
+            sleep(cx, Duration::from_millis(150)).await;
+            window.read_with(cx, |ws, _| (ws.pane_count(), ws.is_zoomed())).unwrap_or((0, false))
+        }};
+    }
+    let t0 = marks::now_ns();
+    let g = act!(SplitRight);
+    step("split right", 2, Some(false), g);
+    let split_ms = (marks::now_ns() - t0) as f64 / 1e6 - 150.0;
+    let g = act!(SplitDown);
+    step("split down", 3, Some(false), g);
+    let g = act!(FocusPaneLeft);
+    step("focus left", 3, None, g);
+    let g = act!(ResizePaneRight);
+    step("resize", 3, None, g);
+    let g = act!(ZoomPane);
+    step("zoom on", 3, Some(true), g);
+    let g = act!(ZoomPane);
+    step("zoom off", 3, Some(false), g);
+    let g = act!(ClosePane);
+    step("close 1", 2, None, g);
+    let g = act!(ClosePane);
+    step("close 2", 1, None, g);
+    let s = stats(window, cx).expect("sin terminal");
+    sleep(cx, Duration::from_secs(1)).await;
+    let f0 = s.frames.load(Ordering::Relaxed);
+    sleep(cx, Duration::from_secs(3)).await;
+    let f1 = s.frames.load(Ordering::Relaxed);
+    let (footprint, threads) = self_usage();
+    out.add("failures", failures as f64);
+    out.add("split_ms", split_ms);
+    out.add("idle_frames", (f1 - f0) as f64);
+    out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
+    out.add("threads", threads as f64);
 }
