@@ -13,14 +13,16 @@ use gpui::{
     actions, div, prelude::*, px, rgb, App, Context, Entity, FocusHandle, Focusable, Hsla, MouseButton, Pixels, Point, PromptLevel,
     SharedString, Subscription, Task, Window, WindowBackgroundAppearance,
 };
+use bt_config::session::{NodeState, SplitAxis, TabState, WindowState};
 use bt_config::NewTabCwd;
 
 use crate::pane_tree::{Axis, Dir, Node, PaneId, PaneTree, RESIZE_STEP};
+use crate::session;
 use crate::settings::{self, FontAdjust, Settings};
-use crate::terminal::{TerminalEvent, TerminalView};
+use crate::terminal::{Prewarmed, TerminalEvent, TerminalView};
 use crate::widgets::input::{InputEvent, TextInput};
 
-actions!(app, [Quit, About]);
+actions!(app, [Quit, About, NewWindow]);
 actions!(
     workspace,
     [
@@ -37,6 +39,8 @@ pub struct WorkspaceOptions {
     pub spawn: SpawnOptions,
     /// Ventana vacía (sin terminal): mide la base de GPUI.
     pub empty: bool,
+    /// Estado a restaurar (sesión guardada); `None` = una pestaña nueva.
+    pub restore: Option<WindowState>,
 }
 
 struct Pane {
@@ -101,11 +105,97 @@ pub struct Workspace {
     renaming: Option<(u64, Entity<TextInput>, Subscription)>,
     /// Menú contextual de una pestaña: id y posición del clic.
     menu: Option<(u64, Point<Pixels>)>,
+    /// Clave de la ventana en el almacén de sesión y últimos límites conocidos `[x, y, w, h]`.
+    key: u64,
+    bounds: Option<[f32; 4]>,
+    /// Shell de reserva para la próxima pestaña o panel (F21) y su temporizador de un disparo.
+    spare: Option<Prewarmed>,
+    spare_task: Option<Task<()>>,
+    spare_hits: u32,
+    /// Frames pintados cuando se programó la reposición: si el terminal sigue pintando (salida
+    /// masiva) se pospone para no quitarle CPU.
+    spare_frames: u64,
     sidebar: bool,
     toast: Option<SharedString>,
     toast_seen: u64,
     toast_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
+}
+
+fn window_bounds(window: &Window) -> Option<[f32; 4]> {
+    let b = window.bounds();
+    Some([f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)])
+}
+
+/// Reactor PTY compartido por todas las ventanas.
+struct AppReactor(Reactor);
+
+impl gpui::Global for AppReactor {}
+
+/// Instala lo que comparten las ventanas: el reactor y el almacén de sesión (`None` = sin sesión).
+pub fn install(cx: &mut App, reactor: Reactor, session_path: Option<std::path::PathBuf>) {
+    cx.set_global(AppReactor(reactor));
+    session::init(cx, session_path);
+}
+
+/// Abre una ventana de ballesterm (vacía, con una pestaña nueva o restaurando un estado guardado).
+pub fn open_window(cx: &mut App, opts: WorkspaceOptions) -> Option<gpui::WindowHandle<Workspace>> {
+    let reactor = cx.try_global::<AppReactor>()?.0.clone();
+    let bounds = match opts.restore.as_ref().and_then(|r| r.bounds) {
+        Some([x, y, w, h]) => gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))),
+        // Las ventanas nuevas se escalonan para no taparse del todo.
+        None => {
+            let n = cx.windows().len() as f32;
+            let mut b = gpui::Bounds::centered(None, gpui::size(px(1280.), px(800.)), cx);
+            b.origin += gpui::point(px(24. * n), px(24. * n));
+            b
+        }
+    };
+    let handle = cx.open_window(
+        gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("ballesterm".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(gpui::point(px(10.), px((TITLEBAR_HEIGHT - 12.) / 2.))),
+            }),
+            ..Default::default()
+        },
+        |window, cx| {
+            cx.new(|cx| match Workspace::new(&reactor, opts, window, cx) {
+                Ok(ws) => ws,
+                Err(e) => {
+                    eprintln!("ballesterm: no se pudo lanzar el shell: {e}");
+                    std::process::exit(1);
+                }
+            })
+        },
+    );
+    handle.ok()
+}
+
+/// ⌘Q: confirma si hay procesos vivos, guarda la sesión y termina.
+pub fn quit(cx: &mut App) {
+    let handles: Vec<gpui::WindowHandle<Workspace>> = cx.windows().into_iter().filter_map(|w| w.downcast()).collect();
+    let running = handles.iter().any(|h| h.read_with(cx, |ws, cx| ws.any_running(cx)).unwrap_or(false));
+    let finish = |cx: &mut App| {
+        session::flush(cx);
+        cx.quit();
+    };
+    if !(running && Settings::get(cx).config.window.confirm_close_running) {
+        return finish(cx);
+    }
+    let Some(first) = handles.first() else { return finish(cx) };
+    let (msg, ok, cancel) = (t!("confirm-quit-running"), t!("confirm-ok"), t!("confirm-cancel"));
+    let answer = first.update(cx, |_, window, cx| window.prompt(PromptLevel::Warning, &msg, None, &[ok.as_str(), cancel.as_str()], cx));
+    if let Ok(answer) = answer {
+        cx.spawn(async move |cx| {
+            if answer.await == Ok(0) {
+                let _ = cx.update(finish);
+            }
+        })
+        .detach();
+    }
 }
 
 fn tint(c: u32, opacity: f32) -> Hsla {
@@ -134,6 +224,12 @@ impl Workspace {
             next_id: 0,
             renaming: None,
             menu: None,
+            key: session::next_key(cx),
+            bounds: None,
+            spare: None,
+            spare_task: None,
+            spare_hits: 0,
+            spare_frames: 0,
             sidebar: true,
             toast: None,
             toast_seen: 0,
@@ -148,8 +244,183 @@ impl Workspace {
         if opts.empty {
             return Ok(ws);
         }
-        ws.add_tab(opts.spawn, window, cx)?;
+        ws.bounds = window_bounds(window);
+        ws._subs.push(cx.observe_window_bounds(window, |ws, window, cx| {
+            ws.bounds = window_bounds(window);
+            ws.save_state(cx);
+        }));
+        // Cerrar la ventana a mano (botón rojo) la quita de la sesión; ⌘Q no pasa por aquí.
+        let (weak, key) = (cx.weak_entity(), ws.key);
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = weak.update(cx, |_, cx| session::update(cx, key, None));
+            true
+        });
+        ws.schedule_prewarm(cx);
+        let restored = opts.restore.as_ref().is_some_and(|st| ws.restore(st, window, cx));
+        if !restored {
+            ws.add_tab(opts.spawn, window, cx)?;
+        }
         Ok(ws)
+    }
+
+    /// Reconstruye pestañas y paneles de un estado guardado. `false` si no se pudo abrir ninguna.
+    fn restore(&mut self, st: &WindowState, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        for tab in &st.tabs {
+            if let Err(e) = self.restore_tab(tab, window, cx) {
+                tracing::warn!("no se pudo restaurar una pestaña: {e}");
+            }
+        }
+        if self.tabs.is_empty() {
+            return false;
+        }
+        self.activate(st.active_tab.min(self.tabs.len() - 1), window, cx);
+        true
+    }
+
+    fn restore_tab(&mut self, st: &TabState, window: &mut Window, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let (mut panes, mut next_split) = (HashMap::new(), 0);
+        let root = self.build_node(&st.root, &mut next_split, &mut panes, window, cx)?;
+        let tree = PaneTree::from_parts(root, next_split);
+        let active_pane = tree.leaves().get(st.active_pane).copied().unwrap_or_else(|| tree.leaves()[0]);
+        let id = self.next_id;
+        self.next_id += 1;
+        let name = st.name.clone().map(SharedString::from);
+        self.tabs.push(Tab { id, name, tree, panes, active_pane, zoomed: None });
+        Ok(())
+    }
+
+    fn build_node(
+        &mut self,
+        st: &NodeState,
+        next_split: &mut u64,
+        panes: &mut HashMap<PaneId, Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<Node> {
+        match st {
+            NodeState::Leaf { cwd } => {
+                let mut spawn = self.spawn.clone();
+                // Un directorio que ya no existe no debe impedir abrir el panel.
+                spawn.cwd = cwd.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_dir()).or(spawn.cwd);
+                let (id, pane) = self.spawn_pane(spawn, window, cx)?;
+                panes.insert(id, pane);
+                Ok(Node::Leaf(id))
+            }
+            NodeState::Split { axis, ratio, a, b } => {
+                let a = self.build_node(a, next_split, panes, window, cx)?;
+                let b = self.build_node(b, next_split, panes, window, cx)?;
+                let id = *next_split;
+                *next_split += 1;
+                let axis = if *axis == SplitAxis::Horizontal { Axis::Horizontal } else { Axis::Vertical };
+                Ok(Node::Split { id, axis, ratio: *ratio, a: Box::new(a), b: Box::new(b) })
+            }
+        }
+    }
+
+    fn node_state(node: &Node, tab: &Tab, cx: &App) -> NodeState {
+        match node {
+            Node::Leaf(id) => NodeState::Leaf { cwd: tab.panes[id].terminal.read(cx).cwd_path().map(|p| p.to_string_lossy().into_owned()) },
+            Node::Split { axis, ratio, a, b, .. } => NodeState::Split {
+                axis: if *axis == Axis::Horizontal { SplitAxis::Horizontal } else { SplitAxis::Vertical },
+                ratio: *ratio,
+                a: Box::new(Self::node_state(a, tab, cx)),
+                b: Box::new(Self::node_state(b, tab, cx)),
+            },
+        }
+    }
+
+    /// Estado serializable de la ventana (lo que se guarda en la sesión).
+    pub fn snapshot(&self, cx: &App) -> WindowState {
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|t| TabState {
+                name: t.name.as_ref().map(|n| n.to_string()),
+                active_pane: t.tree.leaves().iter().position(|&l| l == t.active_pane).unwrap_or(0),
+                root: Self::node_state(&t.tree.root, t, cx),
+            })
+            .collect();
+        WindowState { bounds: self.bounds, active_tab: self.active, tabs }
+    }
+
+    /// Publica el estado de la ventana en el almacén de sesión (guardado agrupado, en segundo plano).
+    fn save_state(&self, cx: &mut Context<Self>) {
+        if session::enabled(cx) && !self.tabs.is_empty() {
+            let st = self.snapshot(cx);
+            session::update(cx, self.key, Some(st));
+        }
+    }
+
+    // --- Shell de reserva (F21) ------------------------------------------------------------------
+
+    /// Directorio en el que abriría la próxima pestaña/panel (el de la pestaña activa o `$HOME`).
+    fn next_cwd(&self, cx: &App) -> Option<std::path::PathBuf> {
+        let home = || std::env::var_os("HOME").map(std::path::PathBuf::from);
+        match Settings::get(cx).config.window.new_tab_cwd {
+            NewTabCwd::Current => self.terminal().and_then(|t| t.read(cx).cwd_path().map(Into::into)).or_else(home),
+            NewTabCwd::Home => home(),
+        }
+    }
+
+    /// Adopta el shell de reserva si arrancó en el directorio pedido.
+    fn take_spare(&mut self, spawn: &SpawnOptions, cx: &App) -> Option<Prewarmed> {
+        if !Settings::get(cx).config.terminal.prewarm {
+            self.spare = None;
+            return None;
+        }
+        let want = spawn.cwd.clone().or_else(|| std::env::var_os("HOME").map(Into::into));
+        if self.spare.as_ref()?.cwd() == want.as_deref() {
+            self.spare_hits += 1;
+            self.spare.take()
+        } else {
+            None
+        }
+    }
+
+    /// Repone la reserva poco después de un cambio (adopción, cambio de cwd o de pestaña). Un único
+    /// temporizador de un disparo: en reposo no hay nada pendiente.
+    fn schedule_prewarm(&mut self, cx: &mut Context<Self>) {
+        if !Settings::get(cx).config.terminal.prewarm {
+            self.spare = None;
+            self.spare_task = None;
+            return;
+        }
+        self.spare_frames = self.frames(cx);
+        self.spare_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let _ = this.update(cx, |ws, cx| ws.refresh_spare(cx));
+        }));
+    }
+
+    fn frames(&self, cx: &App) -> u64 {
+        self.terminal().map_or(0, |t| t.read(cx).stats.frames.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn refresh_spare(&mut self, cx: &mut Context<Self>) {
+        // Terminal ocupado (≥ 4 frames en 400 ms; el parpadeo del cursor da ~1): lanzar un shell ahora
+        // le robaría CPU (medido: +40 % en throughput). Se reintenta cuando haya calma.
+        if self.frames(cx).saturating_sub(self.spare_frames) >= 4 {
+            return self.schedule_prewarm(cx);
+        }
+        let want = self.next_cwd(cx);
+        if self.spare.as_ref().is_some_and(|p| p.cwd() == want.as_deref()) {
+            return;
+        }
+        let s = Settings::get(cx);
+        let mut spawn = self.spawn.clone();
+        spawn.cwd = want.or(spawn.cwd);
+        self.spare = match TerminalView::prewarm(&self.reactor, &s.terminal, &s.theme, spawn) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::warn!("no se pudo precalentar un shell: {e}");
+                None
+            }
+        };
+    }
+
+    /// Algún panel de la ventana tiene un proceso vivo (para confirmar ⌘Q).
+    pub fn any_running(&self, cx: &App) -> bool {
+        self.tabs.iter().any(|t| t.any_running(cx))
     }
 
     /// Terminal de la pestaña activa.
@@ -166,6 +437,11 @@ impl Workspace {
         self.tabs.get(self.active).map_or(0, |t| t.tree.len())
     }
 
+    /// Cuántas veces una pestaña o panel adoptó el shell de reserva.
+    pub fn prewarm_hits(&self) -> u32 {
+        self.spare_hits
+    }
+
     /// El panel activo está ampliado (zoom).
     pub fn is_zoomed(&self) -> bool {
         self.tabs.get(self.active).is_some_and(|t| t.zoomed.is_some())
@@ -175,12 +451,21 @@ impl Workspace {
     fn spawn_pane(&mut self, spawn: SpawnOptions, window: &mut Window, cx: &mut Context<Self>) -> std::io::Result<(PaneId, Pane)> {
         let s = Settings::get(cx);
         let (terminal_settings, theme) = (s.terminal.clone(), s.theme.clone());
-        let terminal = TerminalView::spawn(&self.reactor, terminal_settings, theme, spawn, window, cx)?;
+        let spare = self.take_spare(&spawn, cx);
+        let adopted = spare.is_some();
+        let terminal = TerminalView::spawn(&self.reactor, terminal_settings, theme, spawn, spare, window, cx)?;
+        if adopted {
+            self.schedule_prewarm(cx);
+        }
         let pane_id = self.next_id;
         self.next_id += 1;
         let title = cx.subscribe_in(&terminal, window, move |ws, _, ev, window, cx| {
             if let TerminalEvent::TitleChanged = ev {
                 ws.sync_window_title(pane_id, window, cx);
+                ws.save_state(cx);
+                if ws.spare.as_ref().is_some_and(|p| p.cwd() != ws.next_cwd(cx).as_deref()) {
+                    ws.schedule_prewarm(cx);
+                }
             }
             cx.notify();
         });
@@ -236,6 +521,10 @@ impl Workspace {
         window.focus(&tab.terminal().focus_handle(cx));
         let id = tab.active_pane;
         self.sync_window_title(id, window, cx);
+        self.save_state(cx);
+        if self.spare.as_ref().is_some_and(|p| p.cwd() != self.next_cwd(cx).as_deref()) {
+            self.schedule_prewarm(cx);
+        }
         cx.notify();
     }
 
@@ -278,7 +567,8 @@ impl Workspace {
         }
         self.tabs.remove(ix);
         if self.tabs.is_empty() {
-            // Última pestaña: se cierra la ventana (y la app si era la única).
+            // Última pestaña: se cierra la ventana (la app sigue viva, como en macOS).
+            session::update(cx, self.key, None);
             window.remove_window();
             return;
         }
@@ -335,6 +625,7 @@ impl Workspace {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = self.index_of(active_id).unwrap_or(0);
+        self.save_state(cx);
         cx.notify();
     }
 
@@ -365,6 +656,7 @@ impl Workspace {
         tab.active_pane = new_id;
         tab.zoomed = None;
         window.focus(&tab.terminal().focus_handle(cx));
+        self.save_state(cx);
         cx.notify();
     }
 
@@ -388,6 +680,7 @@ impl Workspace {
             if ix == ws.active {
                 window.focus(&ws.tabs[ix].terminal().focus_handle(cx));
             }
+            ws.save_state(cx);
             cx.notify();
         });
     }
@@ -413,6 +706,7 @@ impl Workspace {
 
     fn resize_dir(&mut self, dir: Dir, cx: &mut Context<Self>) {
         if self.tabs.get_mut(self.active).is_some_and(|t| t.tree.resize(t.active_pane, dir, RESIZE_STEP)) {
+            self.save_state(cx);
             cx.notify();
         }
     }
@@ -468,6 +762,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, cx.listener(move |ws, ev: &gpui::MouseDownEvent, _, cx| {
                 if let (2, Some(t)) = (ev.click_count, ws.tabs.get_mut(ws.active)) {
                     t.tree.equalize(split);
+                    ws.save_state(cx);
                     cx.notify();
                 }
             }));
@@ -485,6 +780,7 @@ impl Workspace {
                 let r = if drag.axis == Axis::Horizontal { (pos.x - b.left()) / b.size.width } else { (pos.y - b.top()) / b.size.height };
                 if let Some(t) = ws.tabs.get_mut(ws.active) {
                     t.tree.set_ratio(split, r);
+                    ws.save_state(cx);
                     cx.notify();
                 }
             }))
@@ -516,6 +812,7 @@ impl Workspace {
             if let Some(pane) = pane {
                 ws.sync_window_title(pane, window, cx);
             }
+            ws.save_state(cx);
             cx.notify();
         });
         window.focus(&input.focus_handle(cx));
@@ -528,6 +825,9 @@ impl Workspace {
         let s = Settings::get(cx);
         window_background(window, s);
         let (terminal_settings, theme) = (s.terminal.clone(), s.theme.clone());
+        // La reserva se creó con la configuración y el tema anteriores: se descarta y se repone.
+        self.spare = None;
+        self.schedule_prewarm(cx);
         for pane in self.tabs.iter().flat_map(|t| t.panes.values()) {
             let (ts, th) = (terminal_settings.clone(), theme.clone());
             pane.terminal.update(cx, |t, cx| t.apply_settings(ts, th, window, cx));

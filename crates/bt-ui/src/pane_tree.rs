@@ -155,6 +155,11 @@ impl PaneTree {
         Self { root: Node::Leaf(first), next_split: 0 }
     }
 
+    /// Reconstruye un árbol ya montado (restauración de sesión). `next_split` > ids usados.
+    pub fn from_parts(root: Node, next_split: u64) -> Self {
+        Self { root, next_split }
+    }
+
     pub fn leaves(&self) -> Vec<PaneId> {
         let mut v = Vec::new();
         self.root.leaves(&mut v);

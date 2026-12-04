@@ -3,6 +3,7 @@
 pub mod keymap;
 pub mod markdown;
 pub mod pane_tree;
+pub mod session;
 pub mod settings;
 pub mod terminal;
 pub mod theme;

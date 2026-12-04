@@ -33,6 +33,7 @@ menu-copy = Copy
 menu-paste = Paste
 menu-select-all = Select All
 menu-shell = Shell
+menu-new-window = New window
 menu-close = Close
 
 time-now = just now

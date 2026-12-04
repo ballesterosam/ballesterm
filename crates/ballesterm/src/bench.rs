@@ -19,6 +19,7 @@ pub enum Scenario {
     Scroll,
     NewTab,
     Panes,
+    Session,
 }
 
 pub struct Args {
@@ -26,6 +27,7 @@ pub struct Args {
     pub empty_window: bool,
     pub keys: usize,
     pub file: Option<String>,
+    pub no_prewarm: bool,
     pub idle_secs: u64,
     /// Sesiones en total (1 visible + el resto sin vista) para medir el coste marginal.
     pub sessions: usize,
@@ -43,6 +45,7 @@ impl Args {
             "scroll" => Scenario::Scroll,
             "new-tab" => Scenario::NewTab,
             "panes" => Scenario::Panes,
+            "session" => Scenario::Session,
             other => {
                 eprintln!("escenario desconocido: {other}");
                 std::process::exit(2);
@@ -53,9 +56,15 @@ impl Args {
             empty_window: argv.iter().any(|a| a == "--empty-window"),
             keys: get("--keys").and_then(|v| v.parse().ok()).unwrap_or(500),
             file: get("--file"),
+            no_prewarm: argv.iter().any(|a| a == "--no-prewarm"),
             idle_secs: get("--idle-secs").and_then(|v| v.parse().ok()).unwrap_or(10),
             sessions: get("--sessions").and_then(|v| v.parse().ok()).unwrap_or(1),
         })
+    }
+
+    /// Fichero de sesión temporal del escenario `session` (los demás no tocan la sesión).
+    pub fn session_path(&self) -> Option<std::path::PathBuf> {
+        (self.scenario == Scenario::Session).then(|| std::env::temp_dir().join(format!("ballesterm-bench-session-{}.json", std::process::id())))
     }
 
     pub fn spawn_options(&self) -> SpawnOptions {
@@ -63,7 +72,7 @@ impl Args {
         let (program, args) = match self.scenario {
             Scenario::Latency => ("/bin/cat".to_owned(), vec![]),
             Scenario::Throughput => ("/bin/cat".to_owned(), vec![self.file.clone().expect("--file obligatorio")]),
-            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
+            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes | Scenario::Session => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
             // 10 000 líneas en el historial y después espera sin salir.
             Scenario::Scroll => ("/bin/sh".to_owned(), vec!["-c".to_owned(), "seq 1 10000; exec cat".to_owned()]),
         };
@@ -95,6 +104,7 @@ pub fn run(args: Args, reactor: Reactor, window: WindowHandle<Workspace>, cx: &m
             Scenario::Startup => startup(window, cx, &mut out).await,
             Scenario::NewTab => new_tab(window, cx, &mut out).await,
             Scenario::Panes => panes(window, cx, &mut out).await,
+            Scenario::Session => session(window, cx, &mut out).await,
         }
         println!("{}", out.to_json(args.scenario, args.empty_window, args.sessions));
         let _ = cx.update(|cx| cx.quit());
@@ -121,6 +131,7 @@ impl Metrics {
             Scenario::Scroll => "scroll",
             Scenario::NewTab => "new-tab",
             Scenario::Panes => "panes",
+            Scenario::Session => "session",
         };
         let mut j = format!("{{\"scenario\":\"{name}\",\"metrics\":{{");
         for (i, (k, v)) in self.0.iter().enumerate() {
@@ -299,7 +310,7 @@ fn self_usage() -> (u64, i32) {
 async fn new_tab(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
     wait_first_paint(window, cx).await;
     sleep(cx, Duration::from_millis(500)).await;
-    let mut ms = Vec::new();
+    let (mut ms, mut prompt) = (Vec::new(), Vec::new());
     for _ in 0..20 {
         let t0 = marks::now_ns();
         let _ = window.update(cx, |ws, window, cx| ws.new_tab(window, cx));
@@ -311,14 +322,25 @@ async fn new_tab(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut M
         }
         let first = s.first_content_paint_ns.load(Ordering::Relaxed);
         ms.push(first.saturating_sub(t0) as f64 / 1e6);
+        // Hasta que el shell de la pestaña nueva imprime su prompt (lo que ve el usuario).
+        while !window.read_with(cx, |ws, cx| ws.terminal().is_some_and(|t| t.read(cx).has_prompt())).unwrap_or(true) && marks::now_ns() - t0 < 2_000_000_000 {
+            sleep(cx, Duration::from_millis(1)).await;
+        }
+        prompt.push((marks::now_ns() - t0) as f64 / 1e6);
         sleep(cx, Duration::from_millis(200)).await;
         let _ = window.update(cx, |ws, window, cx| ws.close_active_tab(window, cx));
-        sleep(cx, Duration::from_millis(100)).await;
+        // Tiempo humano entre pestañas: la reserva se repone a los ~400 ms.
+        sleep(cx, Duration::from_millis(700)).await;
     }
     ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
     out.add("new_tab_p50_ms", percentile(&ms, 0.5));
     out.add("new_tab_p95_ms", percentile(&ms, 0.95));
+    let hits = window.read_with(cx, |ws, _| ws.prewarm_hits()).unwrap_or(0);
+    out.add("prewarm_hits", hits as f64);
     out.add("new_tab_max_ms", ms.last().copied().unwrap_or(f64::NAN));
+    prompt.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    out.add("new_tab_prompt_p50_ms", percentile(&prompt, 0.5));
+    out.add("new_tab_prompt_p95_ms", percentile(&prompt, 0.95));
 }
 
 /// Conduce los atajos de panel por el despacho de acciones de GPUI (extremo a extremo): divide,
@@ -371,4 +393,61 @@ async fn panes(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Met
     out.add("idle_frames", (f1 - f0) as f64);
     out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
     out.add("threads", threads as f64);
+}
+
+/// Sesión de extremo a extremo: monta pestañas y paneles, espera al guardado con debounce, lee el
+/// fichero y restaura en una ventana nueva; el estado restaurado debe ser igual al guardado.
+async fn session(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    use bt_ui::workspace::*;
+    wait_first_paint(window, cx).await;
+    sleep(cx, Duration::from_millis(300)).await;
+    let act = async |cx: &mut AsyncApp, f: &dyn Fn(&mut gpui::Window, &mut App)| {
+        let _ = window.update(cx, |_, w, cx| f(w, cx));
+        sleep(cx, Duration::from_millis(150)).await;
+    };
+    act(cx, &|w, cx| w.dispatch_action(Box::new(SplitRight), cx)).await;
+    act(cx, &|w, cx| w.dispatch_action(Box::new(SplitDown), cx)).await;
+    act(cx, &|w, cx| w.dispatch_action(Box::new(ResizePaneRight), cx)).await;
+    act(cx, &|w, cx| w.dispatch_action(Box::new(NewTab), cx)).await;
+    act(cx, &|w, cx| w.dispatch_action(Box::new(NewTab), cx)).await;
+    act(cx, &|w, cx| w.dispatch_action(Box::new(SplitDown), cx)).await;
+    act(cx, &|w, cx| w.dispatch_action(Box::new(GotoTab1), cx)).await;
+    // Las rutas de los paneles se leen unos 300 ms después del arranque de cada shell.
+    sleep(cx, Duration::from_millis(900)).await;
+    let mut want = window.read_with(cx, |ws, cx| ws.snapshot(cx)).expect("ventana");
+    want.bounds = None;
+    let path = std::env::temp_dir().join(format!("ballesterm-bench-session-{}.json", std::process::id()));
+    let loaded = bt_config::session::Session::load(&path);
+    let mut failures = u32::from(loaded.is_none());
+    let restored = loaded.and_then(|s| s.windows.into_iter().next());
+    if let Some(mut saved) = restored.clone() {
+        saved.bounds = None;
+        if saved != want {
+            eprintln!("session: lo guardado no coincide con la ventana\n guardado: {saved:?}\n ventana:  {want:?}");
+            failures += 1;
+        }
+    }
+    // Restaura en una ventana nueva y compara su estado.
+    if let Some(st) = restored {
+        let w2 = cx.update(|cx| bt_ui::workspace::open_window(cx, WorkspaceOptions { spawn: SpawnOptions { program: Some("/bin/zsh".into()), args: vec!["-f".into()], ..Default::default() }, empty: false, restore: Some(st) })).ok().flatten();
+        sleep(cx, Duration::from_millis(1200)).await;
+        match w2.and_then(|w| w.read_with(cx, |ws, cx| ws.snapshot(cx)).ok()) {
+            Some(mut got) => {
+                got.bounds = None;
+                if got != want {
+                    eprintln!("session: la restauración difiere\n restaurado: {got:?}\n esperado:   {want:?}");
+                    failures += 1;
+                }
+            }
+            None => failures += 1,
+        }
+    }
+    // Un fichero corrupto no debe impedir el arranque.
+    let _ = std::fs::write(&path, "{ corrupto");
+    if bt_config::session::Session::load(&path).is_some() {
+        failures += 1;
+    }
+    let _ = std::fs::remove_file(&path);
+    out.add("failures", failures as f64);
+    out.add("tabs", want.tabs.len() as f64);
 }

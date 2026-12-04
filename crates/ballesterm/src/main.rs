@@ -9,8 +9,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use bt_term::Reactor;
 use bt_i18n::t;
-use bt_ui::workspace::{About, Quit, Workspace, WorkspaceOptions, TITLEBAR_HEIGHT};
-use gpui::{point, prelude::*, px, size, App, Application, Bounds, Menu, MenuItem, OsAction, TitlebarOptions, WindowBounds, WindowOptions};
+use bt_ui::workspace::{About, NewWindow, Quit, WorkspaceOptions};
+use gpui::{App, Application, Menu, MenuItem, OsAction};
 
 fn main() {
     let bench = bench::Args::parse();
@@ -26,15 +26,33 @@ fn main() {
     bt_term::pty::prefetch_system_lang();
     let reactor = Reactor::start().expect("no se pudo arrancar el reactor PTY");
 
-    Application::new().run(move |cx: &mut App| {
+    let app = Application::new();
+    // Clic en el Dock sin ventanas: abre una nueva (la app sigue viva al cerrar la última).
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            bt_ui::workspace::open_window(cx, WorkspaceOptions { spawn: Default::default(), empty: false, restore: None });
+        }
+    });
+    let is_bench = bench.is_some();
+    app.run(move |cx: &mut App| {
         // El bench usa los valores por defecto: no depende del config.toml del usuario.
         if bench.is_some() {
-            bt_ui::init(cx, bt_config::Config::default(), None);
+            let mut config = bt_config::Config::default();
+            config.terminal.prewarm = !bench.as_ref().is_some_and(|b| b.no_prewarm);
+            bt_ui::init(cx, config, None);
+            bt_ui::workspace::install(cx, reactor.clone(), bench.as_ref().and_then(|b| b.session_path()));
         } else {
-            bt_ui::init(cx, bt_config::Config::load(), bt_config::Config::default_path());
+            let config = bt_config::Config::load();
+            // Sesión: se lee antes de mover la configuración; el bench ni la lee ni la escribe.
+            let session_path = bt_config::session::Session::default_path().filter(|_| config.window.restore_session);
+            bt_ui::init(cx, config, bt_config::Config::default_path());
             bt_ui::settings::watch(cx);
+            bt_ui::workspace::install(cx, reactor.clone(), session_path);
         }
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| bt_ui::workspace::quit(cx));
+        cx.on_action(|_: &NewWindow, cx| {
+            bt_ui::workspace::open_window(cx, WorkspaceOptions { spawn: Default::default(), empty: false, restore: None });
+        });
         cx.on_action(|_: &About, cx| {
             let msg = format!("ballesterm {}", env!("CARGO_PKG_VERSION"));
             if let Some(w) = cx.active_window() {
@@ -44,13 +62,15 @@ fn main() {
                 });
             }
         });
-        // La única ventana se cierra con ⌘W: sin ventanas, la app termina.
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        // El bench termina con su ventana; la app normal sigue viva sin ventanas (⌘Q la cierra).
+        if is_bench {
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+        }
         // Menú nativo: cuesta ~3,5 MB de RSS y 10–15 ms si se crea antes del primer frame (ADR 0002).
         // Se instala poco después, fuera del camino del arranque.
         cx.spawn(async |cx| {
@@ -63,33 +83,30 @@ fn main() {
         })
         .detach();
 
-        let opts = WorkspaceOptions {
-            spawn: bench.as_ref().map(|b| b.spawn_options()).unwrap_or_default(),
-            empty: bench.as_ref().is_some_and(|b| b.empty_window),
+        let saved = if is_bench || !bt_ui::session::enabled(cx) {
+            None
+        } else {
+            bt_config::session::Session::default_path().and_then(|p| bt_config::session::Session::load(&p))
         };
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("ballesterm".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(10.), px((TITLEBAR_HEIGHT - 12.) / 2.))),
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    cx.new(|cx| match Workspace::new(&reactor, opts, window, cx) {
-                        Ok(ws) => ws,
-                        Err(e) => {
-                            eprintln!("ballesterm: no se pudo lanzar el shell: {e}");
-                            std::process::exit(1);
-                        }
-                    })
-                },
-            )
-            .expect("no se pudo abrir la ventana");
+        let window = match (&bench, saved) {
+            (None, Some(session)) => {
+                let mut first = None;
+                for w in session.windows {
+                    let h = bt_ui::workspace::open_window(cx, WorkspaceOptions { spawn: Default::default(), empty: false, restore: Some(w) });
+                    first = first.or(h);
+                }
+                first
+            }
+            _ => {
+                let opts = WorkspaceOptions {
+                    spawn: bench.as_ref().map(|b| b.spawn_options()).unwrap_or_default(),
+                    empty: bench.as_ref().is_some_and(|b| b.empty_window),
+                    restore: None,
+                };
+                bt_ui::workspace::open_window(cx, opts)
+            }
+        }
+        .expect("no se pudo abrir la ventana");
         cx.activate(true);
 
         if let Some(b) = bench {
@@ -112,6 +129,6 @@ fn install_menus(cx: &mut App) {
                 MenuItem::os_action(t!("menu-select-all"), bt_ui::terminal::SelectAll, OsAction::SelectAll),
             ],
         },
-        Menu { name: t!("menu-shell").into(), items: vec![MenuItem::action(t!("tab-new"), bt_ui::workspace::NewTab), MenuItem::action(t!("pane-split-right"), bt_ui::workspace::SplitRight), MenuItem::action(t!("pane-split-down"), bt_ui::workspace::SplitDown), MenuItem::action(t!("menu-close"), bt_ui::workspace::ClosePane)] },
+        Menu { name: t!("menu-shell").into(), items: vec![MenuItem::action(t!("menu-new-window"), NewWindow), MenuItem::action(t!("tab-new"), bt_ui::workspace::NewTab), MenuItem::action(t!("pane-split-right"), bt_ui::workspace::SplitRight), MenuItem::action(t!("pane-split-down"), bt_ui::workspace::SplitDown), MenuItem::action(t!("menu-close"), bt_ui::workspace::ClosePane)] },
     ]);
 }

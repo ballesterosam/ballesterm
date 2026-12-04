@@ -16,6 +16,7 @@ fn binding(id: &str, keys: &str, ctx: Option<&str>) -> Option<KeyBinding> {
     Some(match id {
         "app.quit" => KeyBinding::new(keys, Quit, ctx),
         "sidebar.toggle_left" => KeyBinding::new(keys, ToggleSidebar, ctx),
+        "window.new" => KeyBinding::new(keys, NewWindow, ctx),
         "tab.new" => KeyBinding::new(keys, NewTab, ctx),
         "tab.close" => KeyBinding::new(keys, CloseTab, ctx),
         "tab.next" => KeyBinding::new(keys, NextTab, ctx),

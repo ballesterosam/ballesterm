@@ -160,6 +160,20 @@ const WINCH_INTERVAL: Duration = Duration::from_millis(16);
 const BLINK: Duration = Duration::from_millis(530);
 const BELL_FLASH: Duration = Duration::from_millis(150);
 
+/// Sesión de reserva (shell ya lanzado) para adoptar con [`TerminalView::spawn`].
+pub struct Prewarmed {
+    session: TermSession,
+    rx: futures::channel::mpsc::UnboundedReceiver<(SessionId, SessionEvent)>,
+    spawn_opts: SpawnOptions,
+}
+
+impl Prewarmed {
+    /// Directorio en el que arrancó el shell.
+    pub fn cwd(&self) -> Option<&std::path::Path> {
+        self.spawn_opts.cwd.as_deref()
+    }
+}
+
 pub struct TerminalView {
     reactor: Reactor,
     settings: Rc<TerminalSettings>,
@@ -214,15 +228,40 @@ pub struct TerminalView {
 impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl TerminalView {
-    /// Lanza el PTY y crea la vista. El spawn va fuera de `cx.new` para poder devolver el error.
+    /// Lanza el PTY (o adopta el de reserva) y crea la vista. El spawn va fuera de `cx.new` para
+    /// poder devolver el error.
     pub fn spawn<V: 'static>(
         reactor: &Reactor,
         settings: Rc<TerminalSettings>,
         theme: Arc<Theme>,
-        mut spawn_opts: SpawnOptions,
+        spawn_opts: SpawnOptions,
+        spare: Option<Prewarmed>,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> std::io::Result<Entity<Self>> {
+        let palette = Arc::new(theme::palette(&theme));
+        let (spawn_opts, session, rx) = match spare {
+            Some(p) => (p.spawn_opts, p.session, p.rx),
+            None => {
+                let opts = Self::normalize(&settings, spawn_opts);
+                let (session, rx) = Self::start_session(reactor, &settings, &opts, &palette)?;
+                (opts, session, rx)
+            }
+        };
+        Ok(cx.new(|cx| Self::new(reactor.clone(), settings, theme, spawn_opts, palette, session, rx, window, cx)))
+    }
+
+    /// Shell en reserva (F21): ya arrancado y esperando en su primer prompt, listo para que una
+    /// pestaña o panel nuevo lo adopte sin pagar el arranque del shell.
+    pub fn prewarm(reactor: &Reactor, settings: &TerminalSettings, theme: &Theme, spawn_opts: SpawnOptions) -> std::io::Result<Prewarmed> {
+        let palette = Arc::new(theme::palette(theme));
+        let spawn_opts = Self::normalize(settings, spawn_opts);
+        let (session, rx) = Self::start_session(reactor, settings, &spawn_opts, &palette)?;
+        Ok(Prewarmed { session, rx, spawn_opts })
+    }
+
+    /// Programa y cwd por defecto (el shell de la configuración y `$HOME`).
+    fn normalize(settings: &TerminalSettings, mut spawn_opts: SpawnOptions) -> SpawnOptions {
         if spawn_opts.program.is_none() {
             spawn_opts.program = settings.shell_program.clone();
             if spawn_opts.program.is_some() {
@@ -232,9 +271,7 @@ impl TerminalView {
         if spawn_opts.cwd.is_none() {
             spawn_opts.cwd = std::env::var_os("HOME").map(Into::into);
         }
-        let palette = Arc::new(theme::palette(&theme));
-        let (session, rx) = Self::start_session(reactor, &settings, &spawn_opts, &palette)?;
-        Ok(cx.new(|cx| Self::new(reactor.clone(), settings, theme, spawn_opts, palette, session, rx, window, cx)))
+        spawn_opts
     }
 
     fn start_session(
@@ -389,6 +426,11 @@ impl TerminalView {
         self.snap = GridSnapshot::default();
         self.layout = None;
         self.force_full = true;
+    }
+
+    /// El shell ya imprimió algo (su prompt): el cursor salió de la columna 0.
+    pub fn has_prompt(&self) -> bool {
+        self.session.term().lock().grid().cursor.point.column.0 > 0
     }
 
     /// cwd real del shell (para abrir una pestaña en el mismo directorio).
