@@ -809,6 +809,8 @@ secure_keyboard_entry = false
 - Firma ad hoc con `codesign --force --deep -s -`; las notificaciones necesitan un bundle identificado (`com.ballesterm.app`).
 - Opción del menú "Install CLI tools": enlaza `ballesterm-hook` (y un `ballesterm` para abrir pestañas desde la shell, p. ej. `ballesterm open ~/Dev/x`) en `~/.local/bin`.
 - Logs en `~/Library/Logs/ballesterm/`, con rotación diaria y 7 ficheros como máximo. Ante un panic se escribe un `crash-<fecha>.log`.
+- Requisito de compilación: Xcode con `xcodebuild -runFirstLaunch` y `xcodebuild -downloadComponent MetalToolchain` (lo necesita `gpui`; ADR 0001).
+- El menú nativo cuesta ~3,5 MB de RSS y se instala tras el primer frame para no retrasar el arranque (ADR 0002).
 
 ## 7. Optimización de recursos
 
@@ -824,7 +826,8 @@ secure_keyboard_entry = false
 | Componente | Estimación | Notas |
 | --- | --- | --- |
 | Base GPUI + Metal + atlas de glifos | 32–37 MB (medido) | Fase 0, ADR 0001: ventana vacía, mediana de 5 ejecuciones; ±5 MB de ruido. Roza el umbral de §11 |
-| Panel de terminal vacío (200×50) | \~0,3 MB | La rejilla visible y las estructuras |
+| Panel de terminal vacío (200×50) | \~0,3 MB (medido: 0,32 MB a 120×40) | La rejilla visible y las estructuras. Fase 1, ADR 0002 |
+| Menú nativo de macOS | \~3,5 MB (medido) | Fase 1, ADR 0002 |
 | Scrollback caliente | \~24 B/celda | La celda de `alacritty_terminal` es grande: 1000 líneas × 120 columnas ≈ 2,9 MB |
 | Scrollback frío | \~1–3 B/celda | Ver más abajo |
 | Caché de filas conformadas | ≤ 8 MB por ventana | Visibles + 2 pantallas por panel (§5.1) |
@@ -881,6 +884,7 @@ Cada fase deja una terminal usable y se cierra con un criterio medible. Desde la
 - Camino de baja latencia (§5.1): escritura directa al PTY desde el hilo de UI y modo interactivo.
 - Empaquetado `.app` con firma ad hoc, logs y crash logs.
 - Criterio: Claude Code, vim, htop, tmux y `vttest` (secciones principales) se ven bien; ≤ 40 MB en reposo; 0 % de CPU en reposo.
+- Resultado (ADR 0002): latencia p99 de 10,8 ms, `cat` de 100 MB en 0,71 s, 0 frames en reposo y ~0,3 MB por sesión. Reposo en 44 MB por el menú nativo (~3,5 MB, mantenido por decisión) y la deriva del entorno.
 
 **Fase 2 — Pestañas, paneles y configuración.**
 

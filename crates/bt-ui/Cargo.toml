@@ -10,5 +10,6 @@ gpui.workspace = true
 bt-term.workspace = true
 bt-input.workspace = true
 bt-wiki.workspace = true
+bt-config.workspace = true
 futures = "0.3"
 tracing.workspace = true

@@ -75,7 +75,7 @@ impl Render for MarkdownView {
                     .p_2()
                     .rounded_md()
                     .bg(rgb(theme::CODE_BG))
-                    .font_family(crate::terminal::FONT_FAMILY)
+                    .font_family("Menlo")
                     .text_size(px(13.))
                     .child(text.clone())
                     .into_any_element(),

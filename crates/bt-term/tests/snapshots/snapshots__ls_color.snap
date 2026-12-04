@@ -1,0 +1,41 @@
+---
+source: crates/bt-term/tests/snapshots.rs
+expression: "replay(& stringify! (ls_color).replace('_', \"-\"))"
+---
+mode: TermMode(SHOW_CURSOR | LINE_WRAP | ALTERNATE_SCROLL | URGENCY_HINTS)
+cursor: 11,0
+--- text
+ 0|total 0
+ 1|drwxr-xr-x  934 root  wheel  29888 Sep  3 12:34 bin
+ 2|drwxr-xr-x   36 root  wheel   1152 Sep  3 12:34 lib
+ 3|drwxr-xr-x  437 root  wheel  13984 Sep  3 12:34 libexec
+ 4|drwxr-xr-x    5 root  wheel    160 Dec  3 02:24 local
+ 5|drwxr-xr-x  229 root  wheel   7328 Sep  3 12:34 sbin
+ 6|drwxr-xr-x   44 root  wheel   1408 Sep  3 12:34 share
+ 7|drwxr-xr-x    5 root  wheel    160 Sep  3 12:34 standalone
+ 8|lrwxr-xr-x    1 root  wheel     25 Sep  3 12:34 X11 -> ../private/var/select/X11
+ 9|lrwxr-xr-x    1 root  wheel     25 Sep  3 12:34 X11R6 -> ../private/var/select/X
+10|11
+11|
+12|
+13|
+14|
+15|
+16|
+17|
+18|
+19|
+20|
+21|
+22|
+23|
+--- styles
+ 1 48-50: fg=Blue
+ 2 48-50: fg=Blue
+ 3 48-54: fg=Blue
+ 4 48-52: fg=Blue
+ 5 48-51: fg=Blue
+ 6 48-52: fg=Blue
+ 7 48-57: fg=Blue
+ 8 48-50: fg=Magenta
+ 9 48-52: fg=Magenta

@@ -1,0 +1,90 @@
+---
+source: crates/bt-term/tests/snapshots.rs
+expression: "replay(& stringify! (vim).replace('_', \"-\"))"
+---
+mode: TermMode(SHOW_CURSOR | APP_CURSOR | APP_KEYPAD | BRACKETED_PASTE | LINE_WRAP | FOCUS_IN_OUT | ALT_SCREEN | ALTERNATE_SCROLL | URGENCY_HINTS)
+cursor: 0,4
+--- text
+ 0|  1 // Fichero de muestra para la fixture de vim.
+ 1|  2 use std::collections::HashMap;
+ 2|  3
+ 3|  4 /// Cuenta palabras.
+ 4|  5 fn count(text: &str) -> HashMap<&str, usize> {
+ 5|  6     let mut m = HashMap::new();
+ 6|  7     for w in text.split_whitespace() {
+ 7|  8         *m.entry(w).or_insert(0) += 1;
+ 8|  9     }
+ 9| 10     m
+10| 11 }
+11| 12
+12| 13 fn main() {
+13| 14     let c = count("hola mundo hola");
+14| 15     println!("{c:?} — ñandú ✓");
+15| 16 }
+16|~
+17|~
+18|~
+19|~
+20|~
+21|~
+22|crates/bt-term/tests/fixtures/sample.rs
+23|
+--- styles
+ 0 0-3: fg=BrightYellow
+ 0 4-48: fg=BrightCyan
+ 1 0-6: fg=BrightYellow
+ 1 8-10: fg=idx81
+ 1 11-12: fg=idx224
+ 1 13-23: fg=idx81
+ 1 24-25: fg=idx224
+ 2 0-3: fg=BrightYellow
+ 3 0-3: fg=BrightYellow
+ 3 4-23: fg=idx224
+ 4 0-5: fg=BrightYellow
+ 4 7-11: fg=BrightCyan Flags(BOLD)
+ 4 19-22: fg=idx121
+ 4 25-26: fg=BrightYellow
+ 4 35-35: fg=BrightYellow
+ 4 36-39: fg=idx121
+ 4 42-46: fg=idx121
+ 4 47-47: fg=BrightYellow
+ 5 0-3: fg=BrightYellow
+ 5 8-10: fg=BrightYellow
+ 5 12-14: fg=idx121
+ 5 18-18: fg=BrightYellow
+ 5 20-26: fg=idx81
+ 5 27-28: fg=idx224
+ 5 29-31: fg=BrightCyan Flags(BOLD)
+ 6 0-3: fg=BrightYellow
+ 6 8-10: fg=BrightYellow
+ 6 14-15: fg=BrightYellow
+ 6 22-37: fg=BrightCyan Flags(BOLD)
+ 7 0-3: fg=BrightYellow
+ 7 12-12: fg=idx121
+ 7 15-19: fg=BrightCyan Flags(BOLD)
+ 7 24-32: fg=BrightCyan Flags(BOLD)
+ 7 34-34: fg=BrightMagenta
+ 7 37-38: fg=BrightYellow
+ 7 40-40: fg=BrightMagenta
+ 8 0-3: fg=BrightYellow
+ 9 0-3: fg=BrightYellow
+10 0-3: fg=BrightYellow
+11 0-3: fg=BrightYellow
+12 0-5: fg=BrightYellow
+12 7-10: fg=BrightCyan Flags(BOLD)
+13 0-3: fg=BrightYellow
+13 8-10: fg=BrightYellow
+13 14-14: fg=BrightYellow
+13 16-20: fg=BrightCyan Flags(BOLD)
+13 22-38: fg=BrightMagenta
+14 0-3: fg=BrightYellow
+14 8-15: fg=idx81
+14 17-33: fg=BrightMagenta
+15 0-3: fg=BrightYellow
+16 0-79: fg=BrightBlue
+17 0-79: fg=BrightBlue
+18 0-79: fg=BrightBlue
+19 0-79: fg=BrightBlue
+20 0-79: fg=BrightBlue
+21 0-79: fg=BrightBlue
+22 0-79: Flags(INVERSE | BOLD)

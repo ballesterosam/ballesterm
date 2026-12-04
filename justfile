@@ -10,6 +10,10 @@ run:
 test:
     cargo test --workspace
 
+# Construye target/bundle/ballesterm.app con firma ad hoc
+bundle:
+    scripts/bundle.sh
+
 # Mide la configuración por defecto (native + asignador del sistema) y falla si hay regresión > 5 %
 bench label="native-system" runs="5":
     cargo build --release -p ballesterm

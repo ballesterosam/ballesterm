@@ -1,26 +1,41 @@
 //! Núcleo de terminal: PTY, reactor y `Term` de alacritty. Sin dependencias de GPUI (§6.2).
 
 pub mod marks;
+pub mod palette;
+pub mod prescan;
+pub mod procinfo;
 pub mod pty;
 mod reactor;
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::Config;
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
+use alacritty_terminal::term::{Config, Osc52};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Rgb};
 use polling::{Event as PollEvent, PollMode, Poller};
 
 pub use alacritty_terminal;
+pub use palette::Palette;
+pub use prescan::{MarkKind, ShellMark};
 pub use pty::{SpawnOptions, TermSize};
 pub use reactor::Reactor;
 
 pub type SessionId = usize;
+
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+
+/// Id único de sesión dentro del proceso (no se reutiliza, ni siquiera al reiniciar el shell).
+pub fn next_session_id() -> SessionId {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Duración del modo interactivo tras una escritura (§5.1).
+const INTERACTIVE_NS: u64 = 50_000_000;
 
 /// Eventos que la sesión envía a la UI.
 #[derive(Debug, Clone)]
@@ -30,6 +45,12 @@ pub enum SessionEvent {
     Title(String),
     ResetTitle,
     Bell,
+    /// OSC 52 (solo si `osc52_clipboard` está activo).
+    ClipboardStore(String),
+    /// DECSCUSR cambió el parpadeo del cursor.
+    CursorBlinkingChange,
+    /// Marca de integración con el shell (solo si `SessionConfig::shell_marks`).
+    ShellMark(ShellMark),
     Exited(Option<i32>),
 }
 
@@ -106,11 +127,31 @@ impl Outbox {
     }
 }
 
-/// `EventListener` de `Term`: respuestas al PTY (DSR, DA…) y eventos para la UI.
+/// Tamaño actual empaquetado en un `u64` (filas, columnas, ancho y alto de celda), para responder a
+/// `CSI 14 t` desde dentro de `Term` sin tomar ningún lock.
+#[derive(Default)]
+struct AtomicSize(AtomicU64);
+
+impl AtomicSize {
+    fn store(&self, s: TermSize) {
+        let v = (s.rows as u64) << 48 | (s.cols as u64) << 32 | (s.cell_width as u64) << 16 | s.cell_height as u64;
+        self.0.store(v, Ordering::Relaxed);
+    }
+    fn load(&self) -> WindowSize {
+        let v = self.0.load(Ordering::Relaxed);
+        WindowSize { num_lines: (v >> 48) as u16, num_cols: (v >> 32) as u16, cell_width: (v >> 16) as u16, cell_height: v as u16 }
+    }
+}
+
+/// `EventListener` de `Term`: respuestas al PTY (DSR, DA, colores, tamaño…) y eventos para la UI.
+///
+/// Se invoca con el lock de `Term` tomado (desde el reactor): no puede bloquear `Term` ni esperar.
 pub struct Listener {
     id: SessionId,
     outbox: Arc<Outbox>,
     notifier: Notifier,
+    palette: Arc<Palette>,
+    size: Arc<AtomicSize>,
 }
 
 impl EventListener for Listener {
@@ -120,6 +161,18 @@ impl EventListener for Listener {
             Event::Title(t) => (self.notifier)(self.id, SessionEvent::Title(t)),
             Event::ResetTitle => (self.notifier)(self.id, SessionEvent::ResetTitle),
             Event::Bell => (self.notifier)(self.id, SessionEvent::Bell),
+            // Colores del tema. Los redefinidos con OSC 4/10/11 los consulta `Term` antes de llegar
+            // aquí solo en la UI de Alacritty; aquí se responde con el tema (limitación aceptada).
+            Event::ColorRequest(index, fmt) => {
+                if let Some(c) = self.palette.by_index(index) {
+                    let rgb = Rgb { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 };
+                    self.outbox.write(fmt(rgb).as_bytes());
+                }
+            }
+            Event::TextAreaSizeRequest(fmt) => self.outbox.write(fmt(self.size.load()).as_bytes()),
+            Event::ClipboardStore(_, text) => (self.notifier)(self.id, SessionEvent::ClipboardStore(text)),
+            Event::CursorBlinkingChange => (self.notifier)(self.id, SessionEvent::CursorBlinkingChange),
+            // ClipboardLoad queda desactivado por `Osc52::OnlyCopy`/`Disabled`.
             _ => {}
         }
     }
@@ -146,6 +199,9 @@ pub(crate) struct Shared {
     pub(crate) pid: libc::pid_t,
     pub(crate) pending_redraw: AtomicBool,
     pub(crate) exited: AtomicBool,
+    /// Fin del modo interactivo (ns de `marks::now_ns`); 0 = inactivo.
+    pub(crate) interactive_until: AtomicU64,
+    pub(crate) shell_marks: bool,
     pub(crate) notifier: Notifier,
     pub(crate) marks: marks::SessionMarks,
 }
@@ -157,34 +213,76 @@ impl Shared {
             (self.notifier)(self.id, SessionEvent::Redraw);
         }
     }
+
+    pub(crate) fn interactive(&self) -> bool {
+        let until = self.interactive_until.load(Ordering::Relaxed);
+        until != 0 && marks::now_ns() < until
+    }
 }
 
 /// Un PTY con su shell y su `Term`. Se cierra (SIGHUP al grupo) al soltarlo.
 pub struct TermSession {
     shared: Arc<Shared>,
     reactor: Reactor,
+    size: Arc<AtomicSize>,
+    pane_id: String,
 }
 
+#[derive(Clone)]
 pub struct SessionConfig {
     pub spawn: SpawnOptions,
     pub size: TermSize,
     pub scrollback: usize,
+    pub palette: Arc<Palette>,
+    /// Forma por defecto del cursor (DECSCUSR 0 vuelve a ella).
+    pub cursor_shape: CursorShape,
+    pub cursor_blink: bool,
+    /// Permitir que las apps escriban en el portapapeles con OSC 52.
+    pub osc52: bool,
+    /// Emitir `SessionEvent::ShellMark` (fase 3).
+    pub shell_marks: bool,
+}
+
+impl SessionConfig {
+    pub fn new(spawn: SpawnOptions, size: TermSize) -> Self {
+        Self {
+            spawn,
+            size,
+            scrollback: 5000,
+            palette: Arc::new(Palette::default()),
+            cursor_shape: CursorShape::Beam,
+            cursor_blink: false,
+            osc52: false,
+            shell_marks: false,
+        }
+    }
 }
 
 impl TermSession {
-    pub fn spawn(reactor: &Reactor, id: SessionId, cfg: SessionConfig, notifier: Notifier) -> io::Result<Self> {
-        let pty = pty::spawn(&cfg.spawn, cfg.size)?;
+    pub fn spawn(reactor: &Reactor, id: SessionId, cfg: &SessionConfig, notifier: Notifier) -> io::Result<Self> {
+        let pane_id = pty::random_uuid();
+        let mut spawn = cfg.spawn.clone();
+        spawn.env.push(("BALLESTERM_PANE_ID".into(), pane_id.clone()));
+        let pty = pty::spawn(&spawn, cfg.size)?;
         let outbox = Arc::new(Outbox {
             master: pty.master,
             queue: Mutex::new(Vec::new()),
             poller: reactor.poller().clone(),
             key: reactor::fd_key(id),
         });
-        let listener = Listener { id, outbox: outbox.clone(), notifier: notifier.clone() };
+        let size = Arc::new(AtomicSize::default());
+        size.store(cfg.size);
+        let listener = Listener {
+            id,
+            outbox: outbox.clone(),
+            notifier: notifier.clone(),
+            palette: cfg.palette.clone(),
+            size: size.clone(),
+        };
         let config = Config {
             scrolling_history: cfg.scrollback,
-            // §6.13: cursor en barra por defecto; las apps pueden cambiarlo con DECSCUSR.
-            default_cursor_style: CursorStyle { shape: CursorShape::Beam, blinking: false },
+            default_cursor_style: CursorStyle { shape: cfg.cursor_shape, blinking: cfg.cursor_blink },
+            osc52: if cfg.osc52 { Osc52::OnlyCopy } else { Osc52::Disabled },
             ..Config::default()
         };
         let term = alacritty_terminal::Term::new(config, &Dims(cfg.size), listener);
@@ -195,11 +293,18 @@ impl TermSession {
             pid: pty.pid,
             pending_redraw: AtomicBool::new(false),
             exited: AtomicBool::new(false),
+            interactive_until: AtomicU64::new(0),
+            shell_marks: cfg.shell_marks,
             notifier,
             marks: Default::default(),
         });
         reactor.register(shared.clone())?;
-        Ok(Self { shared, reactor: reactor.clone() })
+        Ok(Self { shared, reactor: reactor.clone(), size, pane_id })
+    }
+
+    /// `BALLESTERM_PANE_ID` del shell de esta sesión.
+    pub fn pane_id(&self) -> &str {
+        &self.pane_id
     }
 
     pub fn id(&self) -> SessionId {
@@ -219,7 +324,9 @@ impl TermSession {
     }
 
     /// Escritura directa al PTY desde el hilo que llama (UI), sin pasar por el reactor (§5.1).
+    /// Activa el modo interactivo: el reactor procesa y notifica el eco sin demora.
     pub fn write(&self, bytes: &[u8]) {
+        self.shared.interactive_until.store(marks::now_ns() + INTERACTIVE_NS, Ordering::Relaxed);
         if marks::enabled() {
             let m = &self.shared.marks;
             m.write_seq.store(m.processed_seq.load(Ordering::Acquire), Ordering::Relaxed);
@@ -229,11 +336,33 @@ impl TermSession {
         self.shared.outbox.write(bytes);
     }
 
-    pub fn resize(&self, size: TermSize) {
+    /// Redimensiona `Term` (con reflow) al momento. El aviso al proceso (`TIOCSWINSZ` → SIGWINCH)
+    /// va aparte, en `notify_resize`, para que la UI lo agrupe (§3.3).
+    pub fn resize_term(&self, size: TermSize) {
+        self.size.store(size);
         self.shared.term.lock().resize(Dims(size));
+    }
+
+    /// `TIOCSWINSZ` con el último tamaño de `resize_term`.
+    pub fn notify_resize(&self) {
+        let ws = self.size.load();
+        let size = TermSize { cols: ws.num_cols, rows: ws.num_lines, cell_width: ws.cell_width, cell_height: ws.cell_height };
         if let Err(e) = pty::resize(self.shared.outbox.master.as_raw_fd(), size) {
             tracing::warn!("TIOCSWINSZ: {e}");
         }
+    }
+
+    /// Redimensiona y avisa al proceso a la vez (sin agrupar).
+    pub fn resize(&self, size: TermSize) {
+        self.resize_term(size);
+        self.notify_resize();
+    }
+
+    /// Proceso en primer plano del PTY (para el título de la pestaña), si lo hay.
+    pub fn foreground_pid(&self) -> Option<libc::pid_t> {
+        // SAFETY: fd válido mientras viva la sesión.
+        let pgid = unsafe { libc::tcgetpgrp(self.shared.outbox.master.as_raw_fd()) };
+        (pgid > 0).then_some(pgid)
     }
 
     /// La UI lo llama justo antes de tomar el snapshot: rearma la notificación de `Redraw`.

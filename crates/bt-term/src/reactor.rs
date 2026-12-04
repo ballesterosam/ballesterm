@@ -13,12 +13,19 @@ use alacritty_terminal::vte::ansi::Processor;
 use polling::os::kqueue::{PollerKqueueExt, Process, ProcessOps};
 use polling::{Event, Events, PollMode, Poller};
 
+use crate::prescan::Prescanner;
 use crate::{marks, SessionEvent, SessionId, Shared};
 
 /// Lectura máxima por fd y turno.
 const READ_CHUNK: usize = 64 * 1024;
-/// Si la UI tiene el lock, el reactor acumula hasta este tamaño antes de esperar al lock.
-const MAX_PENDING: usize = 1024 * 1024;
+/// Bytes que se parsean como mucho por cada toma del lock de `Term`: acota la espera de la UI.
+const FEED_SLICE: usize = 64 * 1024;
+/// Si la UI tiene el lock, el reactor acumula hasta este tamaño antes de esperar al lock. Solo
+/// acota la memoria: con la UI pintando a 60–120 Hz no se alcanza.
+const MAX_PENDING: usize = 8 * 1024 * 1024;
+/// Salida masiva: con más de esto entre dos notificaciones, la UI pinta a 60 Hz como máximo (§6.5).
+const MASS_OUTPUT: u64 = 4 * 1024 * 1024;
+const MASS_FRAME_NS: u64 = 16_666_667;
 
 pub(crate) fn fd_key(id: SessionId) -> usize {
     id * 2
@@ -35,8 +42,47 @@ enum Cmd {
 struct Entry {
     shared: Arc<Shared>,
     parser: Processor,
+    prescan: Prescanner,
     pending: Vec<u8>,
     hung_up: bool,
+    /// Bytes procesados desde la última notificación de `Redraw`.
+    since_notify: u64,
+    last_notify_ns: u64,
+    /// Hay una notificación retenida por el tope de 60 Hz.
+    deferred: bool,
+}
+
+impl Entry {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            parser: Processor::new(),
+            prescan: Prescanner::new(),
+            pending: Vec::new(),
+            hung_up: false,
+            since_notify: 0,
+            last_notify_ns: 0,
+            deferred: false,
+        }
+    }
+
+    /// Pide un redibujado respetando el tope de 60 Hz con salida masiva.
+    fn notify(&mut self, now: u64) {
+        let mass = self.since_notify >= MASS_OUTPUT && !self.shared.interactive();
+        if mass && now.saturating_sub(self.last_notify_ns) < MASS_FRAME_NS {
+            self.deferred = true;
+            return;
+        }
+        self.deferred = false;
+        self.since_notify = 0;
+        self.last_notify_ns = now;
+        self.shared.request_redraw();
+    }
+
+    /// Momento en que vence una notificación retenida.
+    fn deferred_deadline(&self) -> Option<u64> {
+        self.deferred.then_some(self.last_notify_ns + MASS_FRAME_NS)
+    }
 }
 
 /// Handle clonable del reactor.
@@ -87,10 +133,19 @@ fn run(poller: Arc<Poller>, rx: mpsc::Receiver<Cmd>) {
 
     loop {
         let sync_deadline = entries.values().filter_map(|e| e.parser.sync_timeout().sync_timeout()).min();
-        let timeout = match (retry_pending, sync_deadline) {
-            (true, _) => Some(Duration::from_millis(1)),
-            (false, Some(d)) => Some(d.saturating_duration_since(Instant::now())),
-            (false, None) => None,
+        let now_ns = marks::now_ns();
+        let deferred = entries
+            .values()
+            .filter_map(Entry::deferred_deadline)
+            .min()
+            .map(|d| Duration::from_nanos(d.saturating_sub(now_ns)));
+        let mut timeout = sync_deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        if retry_pending {
+            timeout = Some(Duration::from_millis(1));
+        }
+        timeout = match (timeout, deferred) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         };
         events.clear();
         if let Err(e) = poller.wait(&mut events, timeout) {
@@ -104,7 +159,7 @@ fn run(poller: Arc<Poller>, rx: mpsc::Receiver<Cmd>) {
             match rx.try_recv() {
                 Ok(Cmd::Add(shared)) => {
                     let id = shared.id;
-                    entries.insert(id, Entry { shared, parser: Processor::new(), pending: Vec::new(), hung_up: false });
+                    entries.insert(id, Entry::new(shared));
                 }
                 Ok(Cmd::Remove(id)) => {
                     if let Some(e) = entries.remove(&id) {
@@ -153,12 +208,15 @@ fn run(poller: Arc<Poller>, rx: mpsc::Receiver<Cmd>) {
             }
         }
 
-        // Fin de actualizaciones sincronizadas (DEC 2026) caducadas.
+        // Fin de actualizaciones sincronizadas (DEC 2026) caducadas y notificaciones retenidas.
         let now = Instant::now();
+        let now_ns = marks::now_ns();
         for e in entries.values_mut() {
             if e.parser.sync_timeout().sync_timeout().is_some_and(|d| d <= now) {
                 e.parser.stop_sync(&mut *e.shared.term.lock());
-                e.shared.request_redraw();
+                e.notify(now_ns);
+            } else if e.deferred_deadline().is_some_and(|d| d <= now_ns) {
+                e.notify(now_ns);
             }
         }
     }
@@ -175,8 +233,14 @@ fn read_some(poller: &Poller, e: &mut Entry, buf: &mut [u8]) -> usize {
             if total == 0 && marks::enabled() && e.shared.marks.echo_pending.swap(false, Ordering::AcqRel) {
                 e.shared.marks.echo_ns.store(marks::now_ns(), Ordering::Relaxed);
             }
-            total += n as usize;
-            e.pending.extend_from_slice(&buf[..n as usize]);
+            let chunk = &buf[..n as usize];
+            total += chunk.len();
+            for m in e.prescan.scan(chunk) {
+                if e.shared.shell_marks {
+                    (e.shared.notifier)(e.shared.id, SessionEvent::ShellMark(m.clone()));
+                }
+            }
+            e.pending.extend_from_slice(chunk);
             continue;
         }
         let err = io::Error::last_os_error();
@@ -194,7 +258,9 @@ fn read_some(poller: &Poller, e: &mut Entry, buf: &mut [u8]) -> usize {
         }
     }
     if !e.pending.is_empty() {
-        feed(e, e.pending.len() >= MAX_PENDING);
+        // En modo interactivo (eco de una tecla) se espera al lock: el reintento costaría 1 ms.
+        let force = e.pending.len() >= MAX_PENDING || e.shared.interactive();
+        feed(e, force);
     }
     total
 }
@@ -207,17 +273,35 @@ fn drain_until_eof(poller: &Poller, e: &mut Entry, buf: &mut [u8]) {
     }
 }
 
-/// Pasa los bytes pendientes al parser. Sin `force`, no espera si la UI tiene el lock (§5.1).
+/// Pasa los bytes pendientes al parser en tramos de `FEED_SLICE`, soltando el lock entre tramos para
+/// que la UI nunca espere más de un tramo. Sin `force`, no espera si la UI tiene el lock (§5.1).
 fn feed(e: &mut Entry, force: bool) {
-    let guard = if force { Some(e.shared.term.lock()) } else { e.shared.term.try_lock_unfair() };
-    let Some(mut term) = guard else { return };
-    e.parser.advance(&mut *term, &e.pending);
-    drop(term);
-    let all_synced = e.parser.sync_bytes_count() >= e.pending.len();
-    e.pending.clear();
+    let mut done = 0;
+    let mut visible = false;
+    while done < e.pending.len() {
+        let guard = if force { Some(e.shared.term.lock_unfair()) } else { e.shared.term.try_lock_unfair() };
+        let Some(mut term) = guard else { break };
+        let end = (done + FEED_SLICE).min(e.pending.len());
+        let slice = &e.pending[done..end];
+        e.parser.advance(&mut *term, slice);
+        drop(term);
+        // Dentro de una actualización sincronizada (DEC 2026) el parser retiene los bytes: no hay
+        // nada nuevo que pintar hasta que termine.
+        visible |= e.parser.sync_bytes_count() < slice.len();
+        done = end;
+    }
+    if done == 0 {
+        return;
+    }
+    e.since_notify += done as u64;
+    if done == e.pending.len() {
+        e.pending.clear();
+    } else {
+        e.pending.drain(..done);
+    }
     e.shared.marks.processed_seq.fetch_add(1, Ordering::AcqRel);
-    if !all_synced {
-        e.shared.request_redraw();
+    if visible {
+        e.notify(marks::now_ns());
     }
 }
 

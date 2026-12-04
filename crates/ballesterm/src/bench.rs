@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bt_term::{marks, SpawnOptions};
+use bt_term::{marks, Reactor, SessionConfig, SpawnOptions, TermSession, TermSize};
 use bt_ui::terminal::FrameStats;
 use bt_ui::Workspace;
 use gpui::{App, AsyncApp, WindowHandle};
@@ -16,6 +16,7 @@ pub enum Scenario {
     Throughput,
     IdleRss,
     Startup,
+    Scroll,
 }
 
 pub struct Args {
@@ -24,6 +25,8 @@ pub struct Args {
     pub keys: usize,
     pub file: Option<String>,
     pub idle_secs: u64,
+    /// Sesiones en total (1 visible + el resto sin vista) para medir el coste marginal.
+    pub sessions: usize,
 }
 
 impl Args {
@@ -35,6 +38,7 @@ impl Args {
             "throughput" => Scenario::Throughput,
             "idle-rss" => Scenario::IdleRss,
             "startup" => Scenario::Startup,
+            "scroll" => Scenario::Scroll,
             other => {
                 eprintln!("escenario desconocido: {other}");
                 std::process::exit(2);
@@ -46,6 +50,7 @@ impl Args {
             keys: get("--keys").and_then(|v| v.parse().ok()).unwrap_or(500),
             file: get("--file"),
             idle_secs: get("--idle-secs").and_then(|v| v.parse().ok()).unwrap_or(10),
+            sessions: get("--sessions").and_then(|v| v.parse().ok()).unwrap_or(1),
         })
     }
 
@@ -55,22 +60,35 @@ impl Args {
             Scenario::Latency => ("/bin/cat".to_owned(), vec![]),
             Scenario::Throughput => ("/bin/cat".to_owned(), vec![self.file.clone().expect("--file obligatorio")]),
             Scenario::IdleRss | Scenario::Startup => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
+            // 10 000 líneas en el historial y después espera sin salir.
+            Scenario::Scroll => ("/bin/sh".to_owned(), vec!["-c".to_owned(), "seq 1 10000; exec cat".to_owned()]),
         };
-        SpawnOptions { program: Some(program), args, ..Default::default() }
+        // cwd del harness: el fichero de datos se pasa con ruta relativa.
+        SpawnOptions { program: Some(program), args, cwd: std::env::current_dir().ok(), ..Default::default() }
     }
 }
 
-pub fn run(args: Args, window: WindowHandle<Workspace>, cx: &mut App) {
+pub fn run(args: Args, reactor: Reactor, window: WindowHandle<Workspace>, cx: &mut App) {
     let start_ns = marks::now_ns();
+    // Sesiones extra sin vista (zsh -f), vivas hasta el final del escenario.
+    let extra: Vec<TermSession> = (1..args.sessions)
+        .filter_map(|_| {
+            let spawn = SpawnOptions { program: Some("/bin/zsh".into()), args: vec!["-f".into()], ..Default::default() };
+            let cfg = SessionConfig::new(spawn, TermSize { cols: 120, rows: 40, cell_width: 9, cell_height: 18 });
+            TermSession::spawn(&reactor, bt_term::next_session_id(), &cfg, std::sync::Arc::new(|_, _| {})).ok()
+        })
+        .collect();
     cx.spawn(async move |cx| {
+        let _extra = extra;
         let mut out = Metrics::default();
         match args.scenario {
+            Scenario::Scroll => scroll(window, cx, &mut out).await,
             Scenario::Latency => latency(&args, window, cx, &mut out).await,
             Scenario::Throughput => throughput(window, cx, start_ns, &mut out).await,
             Scenario::IdleRss => idle_rss(&args, window, cx, &mut out).await,
             Scenario::Startup => startup(window, cx, &mut out).await,
         }
-        println!("{}", out.to_json(args.scenario, args.empty_window));
+        println!("{}", out.to_json(args.scenario, args.empty_window, args.sessions));
         let _ = cx.update(|cx| cx.quit());
     })
     .detach();
@@ -84,13 +102,15 @@ impl Metrics {
         self.0.push((k, v));
     }
 
-    fn to_json(&self, s: Scenario, empty: bool) -> String {
+    fn to_json(&self, s: Scenario, empty: bool, sessions: usize) -> String {
         let name = match s {
             Scenario::Latency => "latency",
             Scenario::Throughput => "throughput",
             Scenario::IdleRss if empty => "idle-rss-empty",
+            Scenario::IdleRss if sessions > 1 => "idle-rss-10",
             Scenario::IdleRss => "idle-rss",
             Scenario::Startup => "startup",
+            Scenario::Scroll => "scroll",
         };
         let mut j = format!("{{\"scenario\":\"{name}\",\"metrics\":{{");
         for (i, (k, v)) in self.0.iter().enumerate() {
@@ -151,7 +171,13 @@ async fn latency(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp
 
 async fn throughput(window: WindowHandle<Workspace>, cx: &mut AsyncApp, start_ns: u64, out: &mut Metrics) {
     let s = stats(window, cx).expect("sin terminal");
+    // Los primeros frames de cualquier ventana tienen un hueco de ~40 ms (presentación de la ventana
+    // en AppKit, también sin salida; ADR 0002). El hueco que importa es el de la salida masiva.
+    let mut open_gap = None;
     loop {
+        if open_gap.is_none() && s.frames.load(Ordering::Relaxed) >= 4 {
+            open_gap = Some(s.max_frame_gap_ns.swap(0, Ordering::Relaxed));
+        }
         let done = window.read_with(cx, |ws, cx| ws.terminal().unwrap().read(cx).session().has_exited()).unwrap_or(true);
         if done {
             break;
@@ -162,6 +188,7 @@ async fn throughput(window: WindowHandle<Workspace>, cx: &mut AsyncApp, start_ns
     out.add("total_s", (end - start_ns) as f64 / 1e9);
     out.add("frames", s.frames.load(Ordering::Relaxed) as f64);
     out.add("max_frame_gap_ms", s.max_frame_gap_ns.load(Ordering::Relaxed) as f64 / 1e6);
+    out.add("window_open_gap_ms", open_gap.unwrap_or(0) as f64 / 1e6);
 }
 
 async fn idle_rss(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
@@ -179,6 +206,53 @@ async fn idle_rss(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncAp
     out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
     out.add("threads", threads as f64);
     out.add("idle_frames", (f1 - f0) as f64);
+}
+
+/// Scroll del historial con el trackpad (píxeles): 10 000 líneas impresas, 5 000 en el scrollback.
+async fn scroll(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    let s = wait_first_paint(window, cx).await;
+    // Espera a que el historial esté lleno.
+    loop {
+        let full = window
+            .read_with(cx, |ws, cx| {
+                let t = ws.terminal().unwrap().read(cx).session().term().lock();
+                use bt_term::alacritty_terminal::grid::Dimensions;
+                t.total_lines() - t.screen_lines() >= 4_900
+            })
+            .unwrap_or(false);
+        if full {
+            break;
+        }
+        sleep(cx, Duration::from_millis(10)).await;
+    }
+    sleep(cx, Duration::from_millis(300)).await;
+    let f0 = s.frames.load(Ordering::Relaxed);
+    let shaped0 = s.rows_shaped.load(Ordering::Relaxed);
+    let copied0 = s.rows_copied.load(Ordering::Relaxed);
+    s.max_frame_gap_ns.store(0, Ordering::Relaxed);
+    s.last_paint_ns.store(0, Ordering::Relaxed);
+    let t0 = marks::now_ns();
+    const STEPS: usize = 300;
+    for i in 0..STEPS {
+        // Tres páginas por evento hacia arriba y después de vuelta: muchas filas nuevas por frame.
+        let dy = if i < STEPS / 2 { 600. } else { -600. };
+        // Mismo camino que el trackpad (scroll fraccional por píxel).
+        let _ = window.update(cx, |ws, _, cx| {
+            let t = ws.terminal().unwrap().clone();
+            t.update(cx, |v, cx| {
+                let lh = v.line_height().unwrap_or(18.);
+                v.scroll_history(dy, true, lh, cx);
+            });
+        });
+        sleep(cx, Duration::from_millis(8)).await;
+    }
+    sleep(cx, Duration::from_millis(100)).await;
+    let frames = s.frames.load(Ordering::Relaxed) - f0;
+    out.add("scroll_s", (marks::now_ns() - t0) as f64 / 1e9);
+    out.add("frames", frames as f64);
+    out.add("max_frame_gap_ms", s.max_frame_gap_ns.load(Ordering::Relaxed) as f64 / 1e6);
+    out.add("rows_shaped_per_frame", (s.rows_shaped.load(Ordering::Relaxed) - shaped0) as f64 / frames.max(1) as f64);
+    out.add("rows_copied_per_frame", (s.rows_copied.load(Ordering::Relaxed) - copied0) as f64 / frames.max(1) as f64);
 }
 
 async fn startup(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {

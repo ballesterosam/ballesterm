@@ -17,10 +17,16 @@ unicode-segmentation = "1.13"
 mimalloc = { version = "0.1.52", default-features = false }
 libc = "0.2"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
+tracing-appender = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+memchr = "2.8"
 bt-term = { path = "crates/bt-term" }
 bt-input = { path = "crates/bt-input" }
 bt-wiki = { path = "crates/bt-wiki" }
 bt-ui = { path = "crates/bt-ui" }
+bt-config = { path = "crates/bt-config" }
 
 [profile.release]
 opt-level = 3

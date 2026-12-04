@@ -46,7 +46,7 @@ fn main() {
     let label = get("--label").unwrap_or_else(|| "native-system".into());
     let code = match argv.first().map(String::as_str) {
         Some("run") => {
-            let all = ["startup", "idle-rss", "idle-rss-empty", "latency", "throughput"];
+            let all = ["startup", "idle-rss", "idle-rss-empty", "idle-rss-10", "latency", "throughput", "scroll"];
             let scenarios = match get("--scenario").as_deref() {
                 None | Some("all") => all.iter().map(|s| s.to_string()).collect(),
                 Some(s) => vec![s.to_owned()],
@@ -125,6 +125,7 @@ fn run_once(bin: &Path, scenario: &str) -> Result<BTreeMap<String, f64>, String>
     let mut cmd = Command::new(bin);
     match scenario {
         "idle-rss-empty" => cmd.args(["--bench", "idle-rss", "--empty-window"]),
+        "idle-rss-10" => cmd.args(["--bench", "idle-rss", "--sessions", "10"]),
         "throughput" => cmd.args(["--bench", "throughput", "--file"]).arg(data_file()),
         s => cmd.args(["--bench", s]),
     };
