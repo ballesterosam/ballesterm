@@ -711,7 +711,7 @@ fn message(th: &Theme, text: String) -> AnyElement {
 
 // --- Bloques ------------------------------------------------------------------------------------
 
-fn token_style(th: &Theme, t: Token) -> HighlightStyle {
+pub(crate) fn token_style(th: &Theme, t: Token) -> HighlightStyle {
     let color = |c: u32| Some(Hsla::from(rgb(c)));
     match t {
         Token::Comment => HighlightStyle { color: color(th.muted), font_style: Some(FontStyle::Italic), ..Default::default() },

@@ -27,6 +27,7 @@ pub struct Config {
     pub ports: Ports,
     pub wiki: Wiki,
     pub privacy: Privacy,
+    pub editor: Editor,
     /// `"accion.id" = "cmd-shift-a"`; vacío = atajos por defecto.
     pub keybindings: BTreeMap<String, String>,
 }
@@ -45,9 +46,18 @@ impl Default for Config {
             ports: Ports::default(),
             wiki: Wiki::default(),
             privacy: Privacy::default(),
+            editor: Editor::default(),
             keybindings: BTreeMap::new(),
         }
     }
+}
+
+/// `[editor]`: cómo se abren las rutas con ⌘+clic (§3.8).
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(default)]
+pub struct Editor {
+    /// Plantilla con `{path}`, `{line}` y `{col}`, p. ej. `code -g {path}:{line}`. Vacío = app por defecto.
+    pub open_command: String,
 }
 
 /// `[privacy]`.
@@ -410,6 +420,13 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn editor_open_command() {
+        assert!(super::Config::default().editor.open_command.is_empty());
+        let c = super::Config::parse("[editor]\nopen_command = \"code -g {path}:{line}\"\n").unwrap();
+        assert_eq!(c.editor.open_command, "code -g {path}:{line}");
+    }
+
     #[test]
     fn privacy_secure_keyboard_entry() {
         assert!(!super::Config::default().privacy.secure_keyboard_entry);

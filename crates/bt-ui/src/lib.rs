@@ -9,6 +9,7 @@ pub mod keymap;
 pub mod note;
 pub mod note_editor;
 pub mod pane_tree;
+pub mod preview;
 pub mod session;
 pub mod settings;
 pub mod terminal;

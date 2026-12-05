@@ -8,6 +8,7 @@ mod find_ui;
 pub mod find;
 mod element;
 mod input_editor;
+mod preview_ui;
 pub mod grid;
 pub mod keys;
 pub mod mouse;
@@ -81,6 +82,7 @@ pub struct TerminalSettings {
     pub confirm_multiline_paste: bool,
     pub osc52: bool,
     pub kitty_keyboard: bool,
+    pub open_command: String,
     pub bell: bool,
     pub shell_program: Option<String>,
     pub shell_args: Vec<String>,
@@ -116,6 +118,7 @@ impl TerminalSettings {
             confirm_multiline_paste: c.terminal.confirm_multiline_paste,
             osc52: c.terminal.osc52_clipboard,
             kitty_keyboard: c.terminal.kitty_keyboard,
+            open_command: c.editor.open_command.clone(),
             bell: c.terminal.bell != "off",
             shell_program: c.shell_program(),
             shell_args: c.shell.args.clone(),
@@ -225,6 +228,8 @@ pub(crate) struct LinkHover {
     pub c0: usize,
     pub c1: usize,
     pub uri: String,
+    /// Ruta existente (con `:línea:col` opcionales) en vez de una URL.
+    pub path: Option<(std::path::PathBuf, Option<u32>, Option<u32>)>,
 }
 
 /// Agrupación de SIGWINCH: un `TIOCSWINSZ` como máximo cada 16 ms y siempre al final (§3.3).
@@ -303,6 +308,8 @@ pub struct TerminalView {
     mouse_button: Option<mouse::Button>,
     last_mouse_cell: Option<(usize, usize)>,
     pub(crate) hover_link: Option<LinkHover>,
+    /// Previsualización de archivos bajo el ratón (§3.8).
+    pub(crate) pv: preview_ui::PreviewState,
     // IME: texto en composición (teclas muertas, CJK).
     pub(crate) marked: Option<String>,
     // Cursor parpadeante y campana.
@@ -448,6 +455,7 @@ impl TerminalView {
             mouse_button: None,
             last_mouse_cell: None,
             hover_link: None,
+            pv: Default::default(),
             marked: None,
             blink_on: true,
             blink_task: None,
@@ -698,6 +706,7 @@ impl TerminalView {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
+        self.clear_preview(cx);
         if self.exited.is_some() {
             if k.key == "enter" && !k.modifiers.platform {
                 self.restart(&Restart, window, cx);
@@ -944,6 +953,7 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
+        self.clear_preview(cx);
         // Botones del bloque seleccionado.
         if ev.button == MouseButton::Left
             && let Some(&(_, btn)) = self.block_btns.iter().find(|(b, _)| b.contains(&ev.position))
@@ -971,8 +981,11 @@ impl TerminalView {
             _ => return,
         };
         if ev.modifiers.platform && button == mouse::Button::Left
-            && let Some(link) = &self.hover_link {
-                cx.open_url(&link.uri);
+            && let Some(link) = self.hover_link.clone() {
+                match link.path {
+                    Some((path, line, col)) => self.open_path(&path, line, col, cx),
+                    None => cx.open_url(&link.uri),
+                }
                 return;
             }
         if self.reports_mouse(ev.modifiers.shift) {
@@ -1027,6 +1040,7 @@ impl TerminalView {
         }
         if !inside {
             self.set_hover_link(None, cx);
+            self.clear_preview(cx);
             return;
         }
         if self.reports_mouse(ev.modifiers.shift) && mouse::wants_motion(self.mouse_mode(), false)
@@ -1036,6 +1050,7 @@ impl TerminalView {
                     self.report(mouse::Button::None, mouse::Kind::Motion, ev.modifiers, row, col);
                 }
         self.update_hover_link(ev.position, ev.modifiers.platform, cx);
+        self.update_preview(ev.position, ev.modifiers.platform, cx);
     }
 
     fn drag_selection(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
@@ -1091,6 +1106,10 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn cwd_for_preview(&self) -> Option<std::path::PathBuf> {
+        self.cwd_path.clone()
+    }
+
     fn update_hover_link(&mut self, pos: gpui::Point<Pixels>, cmd: bool, cx: &mut Context<Self>) {
         if !cmd {
             self.set_hover_link(None, cx);
@@ -1102,6 +1121,12 @@ impl TerminalView {
         let line = grid::viewport_point(display_offset, row, 0).line;
         let grid_row = &term.grid()[line];
         let link = grid_row[Column(col)].hyperlink();
+        if link.is_none() {
+            drop(term);
+            let hover = self.text_link_at(row, col);
+            self.set_hover_link(hover, cx);
+            return;
+        }
         let hover = link.map(|link| {
             let same = |c: usize| grid_row[Column(c)].hyperlink().as_ref() == Some(&link);
             let mut c0 = col;
@@ -1112,7 +1137,7 @@ impl TerminalView {
             while c1 + 1 < term.columns() && same(c1 + 1) {
                 c1 += 1;
             }
-            LinkHover { row, c0, c1, uri: link.uri().to_owned() }
+            LinkHover { row, c0, c1, uri: link.uri().to_owned(), path: None }
         });
         drop(term);
         self.set_hover_link(hover, cx);
@@ -1128,6 +1153,7 @@ impl TerminalView {
     // --- Scroll ---------------------------------------------------------------------------------
 
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_preview(cx);
         let m = self.metrics(window);
         let lh = f32::from(m.line_height);
         let (dy_px, precise) = match ev.delta {
@@ -1378,6 +1404,7 @@ impl Render for TerminalView {
             .child(TerminalElement::new(cx.entity()))
             .children(self.search_popover())
             .children(self.completion_menu())
+            .children(self.preview_popover())
             .children(self.find_bar(cx))
             .when_some(self.exited, |d, code| {
                 let code = code.map_or("?".into(), |c| c.to_string());

@@ -29,3 +29,13 @@ Lo que no cubren los tests automáticos.
 - [ ] Escribir un título de nota muestra la nota; ⏎ la abre. Una pestaña abierta aparece como «Pestaña» y ⏎ cambia a ella.
 - [ ] Con «Tema: …»: ↑/↓ cambia el tema en vivo; Esc lo deshace; ⏎ lo conserva hasta que se recargue `config.toml`.
 - [ ] Con un atajo cambiado en `[keybindings]`, la paleta muestra el nuevo.
+
+## 5. Previsualización de archivos (6e)
+
+- [ ] `ls`, `cargo build` con un error o `git status` en un proyecto: pasar el ratón 350 ms sobre `src/main.rs` abre un popover con nombre, tipo, líneas, tamaño, antigüedad, directorio y contenido con números de línea.
+- [ ] Con `src/main.rs:42:7` el popover se centra en la línea 42 y la resalta.
+- [ ] Sobre un directorio muestra las primeras 30 entradas; sobre un binario o un PNG, solo metadatos.
+- [ ] El popover se va al mover el ratón fuera, al escribir o al hacer scroll; en `vim`/`htop` no aparece.
+- [ ] ⌘ pulsado subraya rutas que existen (y URLs) y no las que no existen; ⌘+clic abre la ruta con la app por defecto.
+- [ ] Con `[editor] open_command = "code -g {path}:{line}"` ⌘+clic en `src/main.rs:42` abre VS Code en la línea 42 (también con rutas con espacios).
+- [ ] ⌘+clic en una URL de la salida la abre en el navegador.

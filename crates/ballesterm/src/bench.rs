@@ -596,6 +596,31 @@ async fn wiki(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, o
             failures += 1;
         }
     }
+    // Previsualización de rutas (§3.8): lectura + resaltado de un fichero de 20 000 líneas, con la
+    // vista centrada en una línea lejana, y de un directorio de 1000 entradas.
+    // Fuera de la carpeta de la wiki (vigilada): crear ficheros ahí provocaría recargas del árbol.
+    let pv_dir = std::env::temp_dir().join(format!("ballesterm-bench-preview-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&pv_dir);
+    let big = pv_dir.join("big.sh");
+    let _ = std::fs::write(&big, (0..20_000).map(|i| format!("export VAR_{i}=\"valor {i}\" # comentario\n")).collect::<String>());
+    let many = pv_dir.join("many");
+    let _ = std::fs::create_dir_all(&many);
+    for i in 0..1000 {
+        let _ = std::fs::write(many.join(format!("f{i}.txt")), "x");
+    }
+    let mut preview_ms = 0f64;
+    for _ in 0..10 {
+        for (path, line) in [(&big, None), (&big, Some(12_000)), (&many, None)] {
+            let t = marks::now_ns();
+            let ok = bt_ui::preview::inspect(path, line).is_some();
+            preview_ms = preview_ms.max((marks::now_ns() - t) as f64 / 1e6);
+            if !ok {
+                eprintln!("wiki: la previsualización de {} falló", path.display());
+                failures += 1;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&pv_dir);
     // Run all: un runbook de tres pasos con el segundo fallando debe parar ahí (si la terminal tiene
     // integración de shell; si no, el aviso «bloqueado» es el comportamiento correcto y no cuenta).
     let runbook = dir.join("runbook.md");
@@ -655,6 +680,7 @@ async fn wiki(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, o
     out.add("run_all_ms", run_all_ms);
     out.add("quick_ms", quick_ms);
     out.add("palette_ms", palette_ms);
+    out.add("preview_ms", preview_ms);
     out.add("idle_frames", (f1 - f0) as f64);
     out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
     out.add("threads", threads as f64);
