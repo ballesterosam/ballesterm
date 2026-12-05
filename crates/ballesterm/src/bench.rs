@@ -24,6 +24,7 @@ pub enum Scenario {
     Ports,
     HelperIdle,
     Wiki,
+    Soak,
 }
 
 pub struct Args {
@@ -35,6 +36,8 @@ pub struct Args {
     pub idle_secs: u64,
     /// Sesiones en total (1 visible + el resto sin vista) para medir el coste marginal.
     pub sessions: usize,
+    /// Duración del escenario `soak` en segundos (24 h = 86400).
+    pub soak_secs: u64,
 }
 
 impl Args {
@@ -54,6 +57,7 @@ impl Args {
             "ports" => Scenario::Ports,
             "helper-idle" => Scenario::HelperIdle,
             "wiki" => Scenario::Wiki,
+            "soak" => Scenario::Soak,
             other => {
                 eprintln!("escenario desconocido: {other}");
                 std::process::exit(2);
@@ -67,6 +71,7 @@ impl Args {
             no_prewarm: argv.iter().any(|a| a == "--no-prewarm"),
             idle_secs: get("--idle-secs").and_then(|v| v.parse().ok()).unwrap_or(10),
             sessions: get("--sessions").and_then(|v| v.parse().ok()).unwrap_or(1),
+            soak_secs: get("--soak-secs").and_then(|v| v.parse().ok()).unwrap_or(600),
         })
     }
 
@@ -85,7 +90,7 @@ impl Args {
         let (program, args) = match self.scenario {
             Scenario::Latency => ("/bin/cat".to_owned(), vec![]),
             Scenario::Throughput => ("/bin/cat".to_owned(), vec![self.file.clone().expect("--file obligatorio")]),
-            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes | Scenario::Session | Scenario::AgentsPanel | Scenario::Ports | Scenario::HelperIdle | Scenario::Wiki => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
+            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes | Scenario::Session | Scenario::AgentsPanel | Scenario::Ports | Scenario::HelperIdle | Scenario::Wiki | Scenario::Soak => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
             // 10 000 líneas en el historial y después espera sin salir.
             Scenario::Scroll => ("/bin/sh".to_owned(), vec!["-c".to_owned(), "seq 1 10000; exec cat".to_owned()]),
         };
@@ -122,6 +127,7 @@ pub fn run(args: Args, reactor: Reactor, window: WindowHandle<Workspace>, cx: &m
             Scenario::Ports => right_bar("ports", window, cx, &mut out).await,
             Scenario::HelperIdle => helper_idle(window, cx, &mut out).await,
             Scenario::Wiki => wiki(&args, window, cx, &mut out).await,
+            Scenario::Soak => soak(&args, window, cx, &mut out).await,
         }
         println!("{}", out.to_json(args.scenario, args.empty_window, args.sessions));
         let _ = cx.update(|cx| cx.quit());
@@ -153,6 +159,7 @@ impl Metrics {
             Scenario::Ports => "ports",
             Scenario::HelperIdle => "helper-idle",
             Scenario::Wiki => "wiki",
+            Scenario::Soak => "soak",
         };
         let mut j = format!("{{\"scenario\":\"{name}\",\"metrics\":{{");
         for (i, (k, v)) in self.0.iter().enumerate() {
@@ -742,4 +749,49 @@ async fn session(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut M
     let _ = std::fs::remove_file(&path);
     out.add("failures", failures as f64);
     out.add("tabs", want.tabs.len() as f64);
+}
+
+/// Soak (§10.4): mantiene 10 pestañas, genera salida, rota pestañas y registra el `phys_footprint`
+/// cada 10 s en stderr. Tras un calentamiento del 10 % de la duración (mínimo 60 s) compara el
+/// máximo posterior con la línea base: `failures` = 1 si crece más de un 10 %.
+async fn soak(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    const TABS: usize = 10;
+    const SAMPLE_S: u64 = 10;
+    wait_first_paint(window, cx).await;
+    for _ in 1..TABS {
+        let _ = window.update(cx, |ws, window, cx| ws.new_tab(window, cx));
+        sleep(cx, Duration::from_millis(150)).await;
+    }
+    let mb = || self_usage().0 as f64 / (1024.0 * 1024.0);
+    let warmup = (args.soak_secs / 10).max(60).min(args.soak_secs);
+    let t0 = marks::now_ns();
+    let elapsed = || (marks::now_ns() - t0) / 1_000_000_000;
+    let (mut baseline, mut peak, mut cycle) = (f64::NAN, 0.0f64, 0u64);
+    eprintln!("soak: t_s,footprint_mb");
+    while elapsed() < args.soak_secs {
+        cycle += 1;
+        let _ = window.update(cx, |ws, _, cx| {
+            if let Some(t) = ws.terminal() {
+                t.read(cx).session().write(b"seq 1 20000\r");
+            }
+        });
+        if cycle % 3 == 0 {
+            let _ = window.update(cx, |ws, window, cx| ws.close_active_tab(window, cx));
+            let _ = window.update(cx, |ws, window, cx| ws.new_tab(window, cx));
+        }
+        sleep(cx, Duration::from_secs(SAMPLE_S)).await;
+        let (t, m) = (elapsed(), mb());
+        eprintln!("soak: {t},{m:.2}");
+        if t >= warmup {
+            if baseline.is_nan() {
+                baseline = m;
+            }
+            peak = peak.max(m);
+        }
+    }
+    let growth = if baseline.is_nan() || baseline <= 0.0 { 0.0 } else { (peak - baseline) / baseline * 100.0 };
+    out.add("baseline_mb", baseline);
+    out.add("peak_mb", peak);
+    out.add("growth_pct", growth);
+    out.add("failures", f64::from(growth > 10.0));
 }
