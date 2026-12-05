@@ -118,6 +118,8 @@ pub struct Prepaint {
     cursor: Option<CursorPaint>,
     marked: Option<ShapedLine>,
     editor: Option<EditorPaint>,
+    /// Coincidencias de ⌘F visibles: (rectángulo, ¿actual?).
+    finds: Vec<(Bounds<Pixels>, bool)>,
 }
 
 /// Overlay del editor de entrada: fondo opaco por fila, selección, texto y cursor.
@@ -209,6 +211,15 @@ impl Element for TerminalElement {
             layout_blocks(view, &mut bufs, bounds, point(origin.x, y0), grid, m, window);
             let cursor = layout_cursor(view, point(origin.x, y0), m, window);
             let editor = layout_editor(view, point(origin.x, y0), m, window);
+            let mut finds = Vec::new();
+            if view.find.is_some() {
+                let mut rects = Vec::new();
+                view.find_rects(&mut rects);
+                finds.extend(rects.into_iter().map(|(row, col, w, cur)| {
+                    let o = point(origin.x + m.cell_width * col as f32, y0 + m.line_height * row as f32);
+                    (Bounds::new(o, size(m.cell_width * w as f32, m.line_height)), cur)
+                }));
+            }
             let marked = view.marked.as_ref().map(|t| {
                 let run = TextRun {
                     len: t.len(),
@@ -220,7 +231,7 @@ impl Element for TerminalElement {
                 };
                 window.text_system().shape_line(SharedString::from(t.clone()), px(view.settings().font_size), &[run], None)
             });
-            Prepaint { origin: point(origin.x, y0), grid, metrics: m, seq, bufs, cursor, marked, editor }
+            Prepaint { origin: point(origin.x, y0), grid, metrics: m, seq, bufs, cursor, marked, editor, finds }
         })
     }
 
@@ -243,7 +254,7 @@ impl Element for TerminalElement {
                 v.focus_handle_ref().is_focused(window),
                 v.bell_flash,
                 v.palette.bg,
-                PaintColors { selection: t.selection, cursor_color, fg: t.fg, accent: t.accent, chip_bg: t.surface_hover },
+                PaintColors { selection: t.selection, cursor_color, fg: t.fg, accent: t.accent, chip_bg: t.surface_hover, warning: t.warning },
             )
         };
         let focus = self.view.read(cx).focus_handle_ref().clone();
@@ -313,6 +324,13 @@ impl Element for TerminalElement {
                 window.paint_quad(quad);
                 if let (Some(g), CursorShape::Block, true) = (&c.glyph, c.shape, focused) {
                     let _ = g.paint(cell.origin, m.line_height, window, cx);
+                }
+            }
+            for (b, current) in &pp.finds {
+                let (c, a) = if *current { (theme_c.accent, 0.55) } else { (theme_c.warning, 0.35) };
+                window.paint_quad(fill(*b, Hsla::from(rgb(c)).opacity(a)));
+                if *current {
+                    window.paint_quad(gpui::outline(*b, Hsla::from(rgb(theme_c.accent)), gpui::BorderStyle::Solid));
                 }
             }
             if let Some(ed) = &pp.editor {
@@ -622,6 +640,7 @@ struct PaintColors {
     fg: u32,
     accent: u32,
     chip_bg: u32,
+    warning: u32,
 }
 
 fn layout_selection(view: &TerminalView, bufs: &mut FrameBufs, origin: gpui::Point<Pixels>, m: Metrics) {
@@ -847,8 +866,24 @@ fn layout_editor(view: &mut TerminalView, origin: gpui::Point<Pixels>, m: Metric
         out.covers.push(Bounds::new(point(x, y), size(m.cell_width * cols.saturating_sub(r.col0) as f32, m.line_height)));
         let seg = &text[r.start..r.end];
         if !seg.is_empty() {
-            let run = TextRun { len: seg.len(), font: font.clone(), color: fg.into(), background_color: None, underline: None, strikethrough: None };
-            out.lines.push((window.text_system().shape_line(SharedString::from(seg.to_owned()), fs, &[run], None), point(x, y)));
+            let mut runs: [Option<TextRun>; 3] = [None, None, None];
+            let mk = |len: usize, color: gpui::Rgba| TextRun { len, font: font.clone(), color: color.into(), background_color: None, underline: None, strikethrough: None };
+            match &view.ed.first_token {
+                Some((tok, hl)) if tok.start >= r.start && tok.start < r.end && *hl != bt_complete::Highlight::Pending => {
+                    let color = if *hl == bt_complete::Highlight::Valid { rgb(view.theme.success) } else { rgb(view.theme.error) };
+                    let (a, b) = (tok.start - r.start, tok.end.min(r.end) - r.start);
+                    if a > 0 {
+                        runs[0] = Some(mk(a, fg));
+                    }
+                    runs[1] = Some(mk(b - a, color));
+                    if b < seg.len() {
+                        runs[2] = Some(mk(seg.len() - b, fg));
+                    }
+                }
+                _ => runs[0] = Some(mk(seg.len(), fg)),
+            }
+            let runs: Vec<TextRun> = runs.into_iter().flatten().collect();
+            out.lines.push((window.text_system().shape_line(SharedString::from(seg.to_owned()), fs, &runs, None), point(x, y)));
         }
         let (a, b) = (sel.start.max(r.start), sel.end.min(r.end));
         if a < b {

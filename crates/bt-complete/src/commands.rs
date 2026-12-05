@@ -51,6 +51,27 @@ impl Index {
     }
 }
 
+impl Index {
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.binary_search_by(|n| n.as_str().cmp(name)).is_ok()
+    }
+
+    pub fn has_prefix(&self, prefix: &str) -> bool {
+        let i = self.names.partition_point(|n| n.as_str() < prefix);
+        self.names.get(i).is_some_and(|n| n.starts_with(prefix))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+pub const BUILTIN_NAMES: &[&str] = &BUILTINS;
+
+/// Palabras reservadas del shell: válidas aunque no estén en `$PATH`.
+pub const KEYWORDS: [&str; 20] =
+    ["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "function", "select", "time", "coproc", "{", "}", "[[", "!"];
+
 pub fn complete(idx: &Index, env: &Env, word: &str, out: &mut Vec<Candidate>) {
     if word.is_empty() {
         return; // Tab sobre una línea vacía no vuelca todo el PATH

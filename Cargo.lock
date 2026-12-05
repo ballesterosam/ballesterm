@@ -792,6 +792,7 @@ dependencies = [
  "futures",
  "gpui",
  "nucleo-matcher",
+ "regex",
  "tracing",
  "unicode-width",
 ]

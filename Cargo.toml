@@ -16,6 +16,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 nucleo-matcher = "0.3"
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-gencat", "perf"] }
 mimalloc = { version = "0.1.52", default-features = false }
 libc = "0.2"
 tracing = "0.1"

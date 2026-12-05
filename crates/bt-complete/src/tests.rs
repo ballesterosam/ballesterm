@@ -239,3 +239,41 @@ fn presupuesto_agotado_no_cuelga() {
     let _ = e.complete_within("git checkout ", 13, &env, t);
     assert!(t.elapsed() < std::time::Duration::from_millis(200));
 }
+
+#[test]
+fn primera_palabra() {
+    assert_eq!(first_word("git status"), Some(0..3));
+    assert_eq!(first_word("  FOO=1 BAR=2 cargo run"), Some(14..19));
+    assert_eq!(first_word("FOO=1"), Some(0..5), "solo una asignación: se queda como palabra");
+    assert_eq!(first_word("ls;pwd"), Some(0..2));
+    assert_eq!(first_word("   "), None);
+}
+
+#[test]
+fn clasifica_el_primer_token() {
+    let d = tmp("classify");
+    let bin = d.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    exe(&bin, "cargo");
+    fs::write(d.join("script.sh"), "x").unwrap();
+    exe(&d, "run.sh");
+    let e = Engine::new();
+    let env = env(&d, &bin);
+    let alias = |w: &str| w == "gst";
+    let cl = |w: &str, complete: bool| e.classify(w, complete, &d, Some(&d), &alias);
+    // Sin índice aún: no se puede afirmar nada.
+    assert_eq!(cl("cargo", true), Highlight::Pending);
+    e.warm(&env);
+    assert_eq!(cl("cargo", true), Highlight::Valid);
+    assert_eq!(cl("gst", true), Highlight::Valid, "alias");
+    assert_eq!(cl("cd", true), Highlight::Valid, "builtin");
+    assert_eq!(cl("if", true), Highlight::Valid, "palabra reservada");
+    assert_eq!(cl("nopee", true), Highlight::Invalid);
+    assert_eq!(cl("car", false), Highlight::Pending, "prefijo mientras se escribe");
+    assert_eq!(cl("zzz", false), Highlight::Pending, "sin terminar no se marca error");
+    assert_eq!(cl("./run.sh", true), Highlight::Valid);
+    assert_eq!(cl("./script.sh", true), Highlight::Invalid, "sin permiso de ejecución");
+    assert_eq!(cl("./nada", true), Highlight::Invalid);
+    assert_eq!(cl("\"quoted\"", true), Highlight::Pending);
+    assert_eq!(cl("$VAR", true), Highlight::Pending);
+}

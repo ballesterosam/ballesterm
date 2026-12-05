@@ -159,6 +159,77 @@ impl Engine {
     }
 }
 
+/// Estado del primer token de la línea para el resaltado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Highlight {
+    /// Comando, alias, builtin, función o ruta existente.
+    Valid,
+    /// Aún se está escribiendo (o no se puede saber): sin color.
+    Pending,
+    /// No existe.
+    Invalid,
+}
+
+/// Rango (bytes) de la primera palabra de la línea, saltando asignaciones `A=b`.
+pub fn first_word(line: &str) -> Option<Range<usize>> {
+    let mut pos = 0;
+    loop {
+        let rest = &line[pos..];
+        let start = pos + (rest.len() - rest.trim_start().len());
+        let tail = &line[start..];
+        let len = tail.find(|c: char| c.is_whitespace() || ";|&()".contains(c)).unwrap_or(tail.len());
+        if len == 0 {
+            return None;
+        }
+        let w = &tail[..len];
+        let is_assign = w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if is_assign && start + len < line.len() {
+            pos = start + len;
+            continue;
+        }
+        return Some(start..start + len);
+    }
+}
+
+impl Engine {
+    /// ¿Existe `word` como comando? `complete`: el token ya está terminado (hay algo detrás).
+    /// Nunca bloquea: si el índice se está construyendo, devuelve `Pending`.
+    pub fn classify(&self, word: &str, complete: bool, cwd: &std::path::Path, home: Option<&std::path::Path>, is_alias: &dyn Fn(&str) -> bool) -> Highlight {
+        if word.is_empty() || word.contains(['\'', '"', '$', '`', '\\', '*', '?', '{', '}', '<', '>']) || word.starts_with('-') && word.len() > 1 {
+            return Highlight::Pending;
+        }
+        let verdict = |found: bool| if found { Highlight::Valid } else if complete { Highlight::Invalid } else { Highlight::Pending };
+        if word.contains('/') || word.starts_with('~') || word.starts_with('.') {
+            let p = if let Some(r) = word.strip_prefix("~/") {
+                home.map(|h| h.join(r))
+            } else if word == "~" {
+                home.map(|h| h.to_path_buf())
+            } else if word.starts_with('/') {
+                Some(std::path::PathBuf::from(word))
+            } else {
+                Some(cwd.join(word))
+            };
+            use std::os::unix::fs::PermissionsExt;
+            return verdict(p.and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.is_dir() || m.permissions().mode() & 0o111 != 0));
+        }
+        if is_alias(word) || commands::BUILTIN_NAMES.contains(&word) || commands::KEYWORDS.contains(&word) {
+            return Highlight::Valid;
+        }
+        let Ok(idx) = self.commands.try_lock() else { return Highlight::Pending };
+        if idx.is_empty() {
+            return Highlight::Pending;
+        }
+        if idx.contains(word) {
+            return Highlight::Valid;
+        }
+        // Mientras se escribe, un prefijo de comando existente no es un error todavía.
+        if !complete && (idx.has_prefix(word) || commands::BUILTIN_NAMES.iter().any(|b| b.starts_with(word))) {
+            return Highlight::Pending;
+        }
+        verdict(false)
+    }
+}
+
 impl Engine {
     /// Candidatos de un argumento según el comando: especificación, scripts, SSH o rutas.
     fn arguments(&self, cmd: &str, ctx: &Context, env: &Env, deadline: Instant, out: &mut Vec<Candidate>) {

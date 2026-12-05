@@ -4,6 +4,8 @@
 pub mod blocks;
 mod block_actions;
 pub mod boxdraw;
+mod find_ui;
+pub mod find;
 mod element;
 mod input_editor;
 pub mod grid;
@@ -51,7 +53,12 @@ actions!(
         BlockToggleFold,
         BlockShare,
         ClearPanel,
-        InputToggleMode
+        InputToggleMode,
+        FindOpen,
+        FindNext,
+        FindPrev,
+        FindToggleCase,
+        FindToggleRegex
     ]
 );
 
@@ -240,6 +247,8 @@ pub struct TerminalView {
 
     /// Editor de entrada, historial con ⌃R y fantasma (§3.4).
     pub(crate) ed: input_editor::EditorState,
+    /// Barra de búsqueda ⌘F.
+    pub(crate) find: Option<find_ui::FindState>,
 
     // Render.
     pub(crate) snap: GridSnapshot,
@@ -368,6 +377,7 @@ impl TerminalView {
         ];
         let mut view = Self {
             ed: Default::default(),
+            find: None,
             reactor,
             settings,
             spawn_opts,
@@ -662,6 +672,12 @@ impl TerminalView {
         if self.marked.is_some() {
             return; // El IME está componiendo: la tecla es suya.
         }
+        if self.find.is_some() {
+            if self.find_key(ev, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.ed.search.is_some() {
             if self.search_key(ev, cx) {
                 cx.stop_propagation();
@@ -764,6 +780,10 @@ impl TerminalView {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
         if self.exited.is_some() || text.is_empty() {
+            return;
+        }
+        if self.find.is_some() {
+            self.find_insert(text.trim_end_matches(['\n', '\r']), cx);
             return;
         }
         if self.ed.search.is_some() {
@@ -1192,7 +1212,9 @@ impl gpui::EntityInputHandler for TerminalView {
     fn replace_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let had_marked = self.marked.take().is_some();
         if self.exited.is_none() && !text.is_empty() {
-            if self.ed.search.is_some() || self.editor_active() {
+            if self.find.is_some() {
+                self.find_insert(text, cx);
+            } else if self.ed.search.is_some() || self.editor_active() {
                 self.editor_insert(text, cx);
             } else {
                 self.write_input(text.as_bytes(), cx);
@@ -1268,9 +1290,15 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::block_share))
             .on_action(cx.listener(Self::clear_panel))
             .on_action(cx.listener(Self::toggle_input_mode))
+            .on_action(cx.listener(Self::find_open))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_prev))
+            .on_action(cx.listener(Self::find_toggle_case))
+            .on_action(cx.listener(Self::find_toggle_regex))
             .child(TerminalElement::new(cx.entity()))
             .children(self.search_popover())
             .children(self.completion_menu())
+            .children(self.find_bar(cx))
             .when_some(self.exited, |d, code| {
                 let code = code.map_or("?".into(), |c| c.to_string());
                 d.child(

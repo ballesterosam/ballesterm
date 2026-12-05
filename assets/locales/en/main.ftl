@@ -56,3 +56,11 @@ history-search-title = Search history
 history-search-empty = No matches
 history-search-hint = ↑↓ choose · ⏎ insert · esc close
 complete-hint = Tab/⇧Tab/↑↓ choose · ⏎ insert · esc close
+
+# Búsqueda en el panel
+find-placeholder = Find
+find-none = No results
+find-count = { $current } of { $total }
+find-invalid = Invalid regex
+find-case = Aa
+find-regex = .*

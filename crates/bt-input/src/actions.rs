@@ -68,6 +68,11 @@ pub const ACTIONS: &[ActionDef] = &[
     term("block.share", &["cmd-alt-s"]),
     term("panel.clear", &["cmd-shift-backspace"]),
     term("input.toggle_mode", &["cmd-shift-i"]),
+    term("find.open", &["cmd-f"]),
+    term("find.next", &["cmd-g"]),
+    term("find.prev", &["cmd-shift-g"]),
+    term("find.toggle_case", &["cmd-alt-i"]),
+    term("find.toggle_regex", &["cmd-alt-r"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -153,6 +153,8 @@ pub(crate) struct EditorState {
     pub menu: Option<Menu>,
     /// Identificador de la última petición de completado (descarta respuestas tardías).
     pub complete_req: u64,
+    /// Primer token de la línea y su estado (verde = existe, rojo = no existe).
+    pub first_token: Option<(std::ops::Range<usize>, bt_complete::Highlight)>,
 }
 
 /// Menú de candidatos del completado.
@@ -196,10 +198,25 @@ impl TerminalView {
         self.ed.menu = None;
         self.ed.complete_req += 1;
         self.recompute_ghost();
+        self.recompute_first_token();
         self.reserve_rows();
         self.scroll_to_bottom(cx);
         self.blink_on = true;
         cx.notify();
+    }
+
+    fn recompute_first_token(&mut self) {
+        self.ed.first_token = None;
+        let text = self.ed.editor.text();
+        let Some(range) = bt_complete::first_word(text) else { return };
+        // Terminado = el cursor ya pasó el token o hay texto detrás.
+        let complete = self.ed.editor.cursor() > range.end || range.end < text.len();
+        let word = &text[range.clone()];
+        let cwd = self.session.with_blocks(|s| s.cwd().to_path_buf());
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let alias = |w: &str| self.session.with_blocks(|s| s.aliases().iter().any(|a| a == w));
+        let hl = crate::complete::global().classify(word, complete, &cwd, home.as_deref(), &alias);
+        self.ed.first_token = Some((range, hl));
     }
 
     fn recompute_ghost(&mut self) {
