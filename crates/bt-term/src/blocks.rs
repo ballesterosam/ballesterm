@@ -119,6 +119,15 @@ impl BlockStore {
     pub fn aliases(&self) -> &[String] {
         &self.aliases
     }
+    /// Tras un reajuste de líneas (cambio de ancho) las posiciones guardadas ya no valen: se
+    /// descartan los bloques, salvo el abierto (prompt o comando en curso), que mantiene el estado.
+    pub fn invalidate(&mut self) {
+        let keep = self.blocks.pop_back().filter(|b| b.end.is_none());
+        self.blocks.clear();
+        self.blocks.extend(keep);
+        self.revision += 1;
+    }
+
     pub fn clear(&mut self) {
         self.blocks.clear();
         self.revision += 1;
@@ -305,6 +314,16 @@ mod tests {
         // El historial empieza en la línea 11: solo sobrevive el último bloque (end = 11).
         s.on_mark(&MarkKind::Vscode(b'Z', String::new()), 12, Instant::now(), 11);
         assert_eq!(s.blocks().len(), 1);
+    }
+
+    #[test]
+    fn invalidar_conserva_el_bloque_abierto() {
+        let mut s = BlockStore::new(10);
+        feed(&mut s, &[(MarkKind::PromptStart, 0), (MarkKind::CommandExecuted, 1), (MarkKind::CommandFinished(Some(0)), 2), (MarkKind::PromptStart, 3)]);
+        assert_eq!(s.blocks().len(), 2);
+        s.invalidate();
+        assert_eq!(s.blocks().len(), 1);
+        assert_eq!(s.state(), ShellState::Prompt { input_ready: false });
     }
 
     #[test]

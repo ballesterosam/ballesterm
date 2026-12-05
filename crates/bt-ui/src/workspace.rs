@@ -960,7 +960,7 @@ impl Workspace {
         let tab = &self.tabs[ix];
         let (id, active) = (tab.id, ix == self.active);
         let title = self.tab_title_at(ix, cx);
-        let sub = tab.terminal().read(cx).cwd().clone();
+        let sub = tab.terminal().read(cx).subtitle();
         let group: SharedString = format!("tab-{id}").into();
         let (hover, fg, muted, accent) = (th.surface_hover, th.fg, th.muted, th.accent);
         let label = match &self.renaming {

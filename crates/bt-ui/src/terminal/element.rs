@@ -16,6 +16,7 @@ use gpui::{
     TextRun, UnderlineStyle, Window, relative,
 };
 
+use super::blocks::{self, BlockDeco};
 use super::boxdraw::{self, Prim};
 use super::grid::{CellSnap, Underline, BOLD, BOX, COMBINING, ITALIC, SPACER, STRIKE, WIDE};
 use super::{Layout, Metrics, TerminalView};
@@ -52,6 +53,23 @@ impl RowCache {
     }
 }
 
+/// Texto de cápsulas y rótulos de bloques ya conformado: `(bloque, tipo)` → `(huella, línea)`.
+/// Se rehace solo si cambia la huella; se poda a los bloques visibles.
+#[derive(Default)]
+pub(crate) struct ChipCache {
+    map: HashMap<(bt_term::BlockId, u8), (u64, ShapedLine)>,
+}
+
+/// Cápsula (o rótulo de bloque plegado) lista para pintar.
+struct ChipPaint {
+    bg: Option<Bounds<Pixels>>,
+    origin: gpui::Point<Pixels>,
+    line: ShapedLine,
+}
+
+const CHIP_STATUS: u8 = 0;
+const CHIP_FOLD: u8 = 1;
+
 #[derive(Clone, Copy)]
 struct Deco {
     x: Pixels,
@@ -72,6 +90,13 @@ pub(crate) struct FrameBufs {
     boxes: Vec<(f32, f32, Prim, u32)>,
     decos: Vec<Deco>,
     prims: Vec<Prim>,
+    /// Bloques: tintes bajo el texto, tapas de salida plegada, filetes/bordes sobre el texto y
+    /// cápsulas.
+    block_fills: Vec<(Bounds<Pixels>, u32, f32)>,
+    block_covers: Vec<Bounds<Pixels>>,
+    block_lines: Vec<(Bounds<Pixels>, u32, f32)>,
+    block_outline: Option<Bounds<Pixels>>,
+    chips: Vec<ChipPaint>,
 }
 
 pub(crate) struct TerminalElement {
@@ -172,6 +197,7 @@ impl Element for TerminalElement {
             shape_rows(view, &mut bufs, m, window);
             layout_cells(view, &mut bufs, point(origin.x, y0), m);
             layout_selection(view, &mut bufs, point(origin.x, y0), m);
+            layout_blocks(view, &mut bufs, bounds, point(origin.x, y0), grid, m, window);
             let cursor = layout_cursor(view, point(origin.x, y0), m, window);
             let marked = view.marked.as_ref().map(|t| {
                 let run = TextRun {
@@ -203,7 +229,12 @@ impl Element for TerminalElement {
             let v = self.view.read(cx);
             let t = &v.theme;
             let cursor_color = v.settings().cursor_color.unwrap_or(t.cursor);
-            (v.focus_handle_ref().is_focused(window), v.bell_flash, v.palette.bg, PaintColors { selection: t.selection, cursor_color, fg: t.fg })
+            (
+                v.focus_handle_ref().is_focused(window),
+                v.bell_flash,
+                v.palette.bg,
+                PaintColors { selection: t.selection, cursor_color, fg: t.fg, accent: t.accent, chip_bg: t.surface_hover },
+            )
         };
         let focus = self.view.read(cx).focus_handle_ref().clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
@@ -232,11 +263,23 @@ impl Element for TerminalElement {
             for b in &pp.bufs.sel {
                 window.paint_quad(fill(*b, sel.opacity(0.35)));
             }
+            for (b, color, alpha) in &pp.bufs.block_fills {
+                window.paint_quad(fill(*b, Hsla::from(rgb(*color)).opacity(*alpha)));
+            }
             if let Some(top) = &pp.bufs.top {
                 paint_row(top, point(pp.origin.x, pp.origin.y - m.line_height), m, window, cx);
             }
             for (r, row) in pp.bufs.rows.iter().enumerate() {
                 paint_row(row, point(pp.origin.x, pp.origin.y + m.line_height * r as f32), m, window, cx);
+            }
+            for b in &pp.bufs.block_covers {
+                window.paint_quad(fill(*b, rgb(palette_bg)));
+            }
+            for c in &pp.bufs.chips {
+                if let Some(bg) = c.bg {
+                    window.paint_quad(fill(bg, rgb(theme_c.chip_bg)));
+                }
+                let _ = c.line.paint(c.origin, m.line_height, window, cx);
             }
             for &(x, y, prim, color) in &pp.bufs.boxes {
                 paint_prim(prim, x, y, color, window);
@@ -266,6 +309,15 @@ impl Element for TerminalElement {
                 let b = Bounds::new(c.bounds.origin, size(line.width, m.line_height));
                 window.paint_quad(fill(b, rgb(palette_bg)));
                 let _ = line.paint(c.bounds.origin, m.line_height, window, cx);
+            }
+        });
+        // Filetes, bordes laterales y selección de bloque: también sobre el relleno (padding).
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for (b, color, alpha) in &pp.bufs.block_lines {
+                window.paint_quad(fill(*b, Hsla::from(rgb(*color)).opacity(*alpha)));
+            }
+            if let Some(b) = pp.bufs.block_outline {
+                window.paint_quad(gpui::outline(b, Hsla::from(rgb(theme_c.accent)), gpui::BorderStyle::Solid));
             }
         });
         if bell {
@@ -538,6 +590,8 @@ struct PaintColors {
     selection: u32,
     cursor_color: u32,
     fg: u32,
+    accent: u32,
+    chip_bg: u32,
 }
 
 fn layout_selection(view: &TerminalView, bufs: &mut FrameBufs, origin: gpui::Point<Pixels>, m: Metrics) {
@@ -562,6 +616,138 @@ fn layout_selection(view: &TerminalView, bufs: &mut FrameBufs, origin: gpui::Poi
         let o = point(origin.x + m.cell_width * c0 as f32, origin.y + m.line_height * r as f32);
         bufs.sel.push(Bounds::new(o, size(m.cell_width * (c1 + 1 - c0) as f32, m.line_height)));
     }
+}
+
+/// Decoración de bloques (§3.3): tinte y borde de los fallidos, filetes, selección, cápsula con
+/// rama/estado/duración y rótulo de las salidas plegadas. No toca el layout de filas.
+fn layout_blocks(
+    view: &mut TerminalView,
+    bufs: &mut FrameBufs,
+    bounds: Bounds<Pixels>,
+    origin: gpui::Point<Pixels>,
+    grid: Bounds<Pixels>,
+    m: Metrics,
+    window: &mut Window,
+) {
+    bufs.block_fills.clear();
+    bufs.block_covers.clear();
+    bufs.block_lines.clear();
+    bufs.block_outline = None;
+    bufs.chips.clear();
+    view.block_hits.clear();
+    let Some(info) = view.info else { return };
+    // Pantalla alternativa (vim, htop): sin decoración. La rejilla alterna tiene su propio contador.
+    if info.mode.contains(bt_term::alacritty_terminal::term::TermMode::ALT_SCREEN) {
+        return;
+    }
+    let mut decos = std::mem::take(&mut view.block_decos);
+    let rows = view.snap.rows;
+    let (scrolled, offset) = (info.scrolled, info.display_offset);
+    view.session().with_blocks(|s| blocks::layout(s.blocks(), scrolled, offset, rows, &mut decos));
+    let theme = view.theme.clone();
+    let lh = m.line_height;
+    let rows_i = rows as i32;
+    let row_y = |r: i32| origin.y + lh * r as f32;
+    let left = grid.origin.x;
+    let right = grid.origin.x + grid.size.width;
+    let selected = view.selected_block;
+    for (i, d) in decos.iter().enumerate() {
+        let top = d.header.max(0);
+        let bottom = d.end.min(rows_i);
+        if bottom <= top {
+            continue;
+        }
+        let rect = Bounds::new(point(left, row_y(top)), size(grid.size.width, lh * (bottom - top) as f32));
+        if d.failed {
+            bufs.block_fills.push((rect, theme.error, 0.08));
+            bufs.block_lines.push((Bounds::new(point(bounds.origin.x, rect.origin.y), size(px(3.), rect.size.height)), theme.error, 1.0));
+        }
+        // Filete de 1 px sobre la cabecera (no sobre el primero de la pantalla).
+        if d.header > 0 && i > 0 {
+            bufs.block_lines.push((Bounds::new(point(left, row_y(d.header)), size(grid.size.width, px(1.))), theme.border, 0.8));
+        }
+        if selected == Some(d.id) {
+            bufs.block_outline = Some(rect);
+        }
+        // Salida plegada: se tapa con el fondo y un rótulo.
+        if d.collapsed && d.out_rows() > 0 && !d.running {
+            let c0 = d.out_first.max(0);
+            if c0 < bottom {
+                bufs.block_covers.push(Bounds::new(point(left, row_y(c0)), size(grid.size.width, lh * (bottom - c0) as f32)));
+                let sig = d.out_rows() as u64;
+                let line = chip_line(view, d.id, CHIP_FOLD, sig, theme.muted, window, |_| {
+                    bt_i18n::t!("block-collapsed", lines = d.out_rows() as i64)
+                });
+                bufs.chips.push(ChipPaint { bg: None, origin: point(left + m.cell_width, row_y(c0)), line });
+            }
+        }
+        // Cápsula de estado a la derecha de la cabecera (fija arriba si la cabecera salió).
+        if !d.running {
+            let color = if d.failed { theme.error } else { theme.success };
+            let line = chip_line(view, d.id, CHIP_STATUS, d.sig, color, window, |v| chip_text(v, d));
+            let w = line.width + px(10.);
+            let x = (right - w - px(4.)).max(left);
+            let cb = Bounds::new(point(x, row_y(top)), size(w, lh));
+            bufs.chips.push(ChipPaint { bg: Some(cb), origin: point(x + px(5.), row_y(top)), line });
+            view.block_hits.push((cb, d.id));
+        }
+    }
+    // Poda: solo los bloques visibles conservan texto conformado.
+    if view.chips.map.len() > 256 {
+        let ids: std::collections::HashSet<_> = decos.iter().map(|d| d.id).collect();
+        view.chips.map.retain(|(id, _), _| ids.contains(id));
+    }
+    view.block_decos = decos;
+}
+
+/// Texto de la cápsula: rama, estado y duración.
+fn chip_text(view: &TerminalView, d: &BlockDeco) -> String {
+    let branch = view.session().with_blocks(|s| s.blocks().iter().find(|b| b.id == d.id).and_then(|b| b.git_branch.clone()));
+    let mut out = String::new();
+    if let Some(b) = branch {
+        out.push_str("⎇ ");
+        out.push_str(&b);
+        out.push_str("  ");
+    }
+    match d.exit_code {
+        Some(0) => out.push('✓'),
+        Some(c) => out.push_str(&bt_i18n::t!("block-exit", code = c as i64)),
+        None => out.push('✓'),
+    }
+    if let Some(dur) = d.duration {
+        out.push_str("  ");
+        out.push_str(&blocks::format_duration(dur));
+    }
+    out
+}
+
+/// Línea conformada de la caché (se rehace si cambia la huella).
+fn chip_line(
+    view: &mut TerminalView,
+    id: bt_term::BlockId,
+    kind: u8,
+    sig: u64,
+    color: u32,
+    window: &mut Window,
+    text: impl FnOnce(&TerminalView) -> String,
+) -> ShapedLine {
+    if let Some((s, line)) = view.chips.map.get(&(id, kind))
+        && *s == sig
+    {
+        return line.clone();
+    }
+    let text = text(view);
+    let run = TextRun {
+        len: text.len(),
+        font: view.fonts[0].clone(),
+        color: rgb(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(SharedString::from(text), px(view.settings().font_size * 0.85), &[run], None);
+    view.chips.map.insert((id, kind), (sig, line.clone()));
+    line
 }
 
 fn layout_cursor(view: &mut TerminalView, origin: gpui::Point<Pixels>, m: Metrics, window: &mut Window) -> Option<CursorPaint> {

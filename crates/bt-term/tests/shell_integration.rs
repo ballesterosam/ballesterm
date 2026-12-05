@@ -202,12 +202,21 @@ fn absolute_lines_survive_scrolling() {
         assert_eq!(abs_row_text(&r.session, third.end.unwrap() - 1).as_deref(), Some("THIRD"), "scrollback {scrollback}: {third:?}");
         let second = blocks.iter().find(|b| b.command == "echo SECOND").expect("bloque SECOND");
         assert_eq!(abs_row_text(&r.session, second.output_start.unwrap()).as_deref(), Some("SECOND"));
+        // Texto de la salida de un bloque por líneas absolutas (copiar salida).
+        assert_eq!(r.session.text_between(second.output_start.unwrap(), second.end.unwrap()).as_deref(), Some("SECOND"));
         if scrollback == 5000 {
             let first = blocks.iter().find(|b| b.command == "echo FIRST").expect("bloque FIRST");
             assert_eq!(abs_row_text(&r.session, first.output_start.unwrap()).as_deref(), Some("FIRST"));
             assert_eq!(first.exit_code, Some(0));
+            assert_eq!(r.session.text_between(first.output_start.unwrap(), first.end.unwrap()).as_deref(), Some("FIRST"));
+            // Limpiar el panel: sin bloques ni historial.
+            r.session.clear_history();
+            assert!(r.session.with_blocks(|s| s.blocks().is_empty()));
+            assert_eq!(r.session.scroll_info().1, 0);
         } else {
             assert!(blocks.len() <= 100);
+            // El bloque que ya salió del historial no tiene texto.
+            assert_eq!(r.session.text_between(0, 3), None);
         }
         let _ = std::fs::remove_dir_all(&home);
     }

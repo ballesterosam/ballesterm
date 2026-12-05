@@ -50,6 +50,15 @@ fn binding(id: &str, keys: &str, ctx: Option<&str>) -> Option<KeyBinding> {
         "edit.copy" => KeyBinding::new(keys, terminal::Copy, ctx),
         "edit.paste" => KeyBinding::new(keys, terminal::Paste, ctx),
         "edit.select_all" => KeyBinding::new(keys, terminal::SelectAll, ctx),
+        "block.prev" => KeyBinding::new(keys, terminal::BlockPrev, ctx),
+        "block.next" => KeyBinding::new(keys, terminal::BlockNext, ctx),
+        "block.copy_output" => KeyBinding::new(keys, terminal::BlockCopyOutput, ctx),
+        "block.copy_command" => KeyBinding::new(keys, terminal::BlockCopyCommand, ctx),
+        "block.copy_both" => KeyBinding::new(keys, terminal::BlockCopyBoth, ctx),
+        "block.rerun" => KeyBinding::new(keys, terminal::BlockRerun, ctx),
+        "block.toggle_fold" => KeyBinding::new(keys, terminal::BlockToggleFold, ctx),
+        "block.share" => KeyBinding::new(keys, terminal::BlockShare, ctx),
+        "panel.clear" => KeyBinding::new(keys, terminal::ClearPanel, ctx),
         _ => return None,
     })
 }

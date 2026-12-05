@@ -74,6 +74,8 @@ pub struct FrameInfo {
     pub mode: TermMode,
     pub display_offset: usize,
     pub history: usize,
+    /// Líneas desplazadas desde el inicio (`Grid::total_scrolled`): base de las líneas absolutas.
+    pub scrolled: u64,
     /// (fila visible, columna, forma, ancho doble).
     pub cursor: Option<(usize, usize, CursorShape, bool)>,
     pub selection: Option<SelectionRange>,
@@ -169,7 +171,7 @@ impl GridSnapshot {
             let wide = term.grid()[cur.point].flags.contains(Flags::WIDE_CHAR);
             (cur_line as usize, cur.point.column.0, cur.shape, wide)
         });
-        FrameInfo { mode: *term.mode(), display_offset, history, cursor, selection: content.selection, copied_rows }
+        FrameInfo { mode: *term.mode(), display_offset, history, scrolled: term.grid().total_scrolled(), cursor, selection: content.selection, copied_rows }
     }
 
     fn copy_row<L>(&mut self, term: &Term<L>, palette: &Palette, r: usize, left: usize, right: usize, display_offset: usize) {

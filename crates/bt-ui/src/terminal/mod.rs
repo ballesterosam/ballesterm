@@ -1,6 +1,8 @@
 //! Vista de terminal (§3.3, §6.12): sesión, entrada (teclado, IME, ratón), selección, scroll y
 //! portapapeles. El pintado vive en `element.rs`.
 
+pub mod blocks;
+mod block_actions;
 pub mod boxdraw;
 mod element;
 pub mod grid;
@@ -32,7 +34,24 @@ use crate::theme;
 use element::{FrameBufs, RowCache, TerminalElement};
 use grid::{FrameInfo, GridSnapshot};
 
-actions!(terminal, [Paste, Copy, SelectAll, Restart]);
+actions!(
+    terminal,
+    [
+        Paste,
+        Copy,
+        SelectAll,
+        Restart,
+        BlockPrev,
+        BlockNext,
+        BlockCopyOutput,
+        BlockCopyCommand,
+        BlockCopyBoth,
+        BlockRerun,
+        BlockToggleFold,
+        BlockShare,
+        ClearPanel
+    ]
+);
 
 /// Ajustes de la terminal derivados de `config.toml` (§6.13).
 #[derive(Clone, Debug)]
@@ -195,6 +214,15 @@ pub struct TerminalView {
     cwd: SharedString,
     cwd_path: Option<std::path::PathBuf>,
     proc_task: Option<Task<()>>,
+    /// Rama git del cwd (leída en segundo plano en cada prompt).
+    git_branch: Option<String>,
+
+    // Bloques (§3.3): selección y datos del último frame.
+    pub(crate) selected_block: Option<bt_term::BlockId>,
+    pub(crate) block_decos: Vec<blocks::BlockDeco>,
+    /// Cápsulas del último frame (clic = seleccionar el bloque).
+    pub(crate) block_hits: Vec<(Bounds<Pixels>, bt_term::BlockId)>,
+    pub(crate) chips: element::ChipCache,
 
     // Render.
     pub(crate) snap: GridSnapshot,
@@ -336,6 +364,11 @@ impl TerminalView {
             cwd: "".into(),
             cwd_path: None,
             proc_task: None,
+            git_branch: None,
+            selected_block: None,
+            block_decos: Vec::new(),
+            block_hits: Vec::new(),
+            chips: Default::default(),
             snap: GridSnapshot::default(),
             info: None,
             force_full: true,
@@ -400,7 +433,7 @@ impl TerminalView {
                 self.update_blink(window, cx);
                 cx.notify();
             }
-            SessionEvent::ShellMark(_) => {}
+            SessionEvent::ShellMark(m) => self.on_shell_mark(m, cx),
             SessionEvent::Exited(code) => {
                 self.exited = Some(code);
                 cx.emit(TerminalEvent::Exited);
@@ -425,6 +458,15 @@ impl TerminalView {
     /// cwd del shell abreviado con `~`.
     pub fn cwd(&self) -> &SharedString {
         &self.cwd
+    }
+
+    /// Subtítulo de la pestaña: cwd y, si es un repositorio, la rama.
+    pub fn subtitle(&self) -> SharedString {
+        match (&self.git_branch, self.cwd.is_empty()) {
+            (Some(b), false) => format!("{} · ⎇ {b}", self.cwd).into(),
+            (Some(b), true) => format!("⎇ {b}").into(),
+            (None, _) => self.cwd.clone(),
+        }
     }
 
     /// La pestaña pasa a segundo plano: se libera todo el estado de dibujo (caché de filas, snapshot,
@@ -554,6 +596,7 @@ impl TerminalView {
             Ok((session, rx)) => {
                 self.session = session;
                 self.exited = None;
+                self.selected_block = None;
                 self.size = None;
                 self.force_full = true;
                 self.scroll_px = 0.;
@@ -777,6 +820,14 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
+        // Clic en la cápsula de un bloque: lo selecciona.
+        if ev.button == MouseButton::Left
+            && let Some(&(_, id)) = self.block_hits.iter().find(|(b, _)| b.contains(&ev.position))
+        {
+            self.select_block((self.selected_block != Some(id)).then_some(id), cx);
+            cx.stop_propagation();
+            return;
+        }
         let Some((row, col, side)) = self.cell_at(ev.position) else { return };
         let button = match ev.button {
             MouseButton::Left => mouse::Button::Left,
@@ -1158,6 +1209,15 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::restart))
+            .on_action(cx.listener(Self::block_prev))
+            .on_action(cx.listener(Self::block_next))
+            .on_action(cx.listener(Self::block_copy_output))
+            .on_action(cx.listener(Self::block_copy_command))
+            .on_action(cx.listener(Self::block_copy_both))
+            .on_action(cx.listener(Self::block_rerun))
+            .on_action(cx.listener(Self::block_toggle_fold))
+            .on_action(cx.listener(Self::block_share))
+            .on_action(cx.listener(Self::clear_panel))
             .child(TerminalElement::new(cx.entity()))
             .when_some(self.exited, |d, code| {
                 let code = code.map_or("?".into(), |c| c.to_string());

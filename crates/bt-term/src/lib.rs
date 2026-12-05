@@ -362,8 +362,53 @@ impl TermSession {
     /// Redimensiona `Term` (con reflow) al momento. El aviso al proceso (`TIOCSWINSZ` → SIGWINCH)
     /// va aparte, en `notify_resize`, para que la UI lo agrupe (§3.3).
     pub fn resize_term(&self, size: TermSize) {
+        let old = self.size.load();
         self.size.store(size);
         self.shared.term.lock().resize(Dims(size));
+        // Al cambiar el ancho el contenido se reajusta y las líneas absolutas guardadas dejan de
+        // valer: se descartan los bloques (los siguientes salen bien).
+        if old.num_cols != 0 && old.num_cols != size.cols {
+            self.with_blocks(|b| b.invalidate());
+        }
+    }
+
+    /// Texto de las líneas absolutas `[from, to)` (None si ya salieron del historial).
+    pub fn text_between(&self, from: AbsLine, to: AbsLine) -> Option<String> {
+        use alacritty_terminal::index::{Column, Line, Point};
+        let term = self.shared.term.lock();
+        let scrolled = term.grid().total_scrolled() as i64;
+        let (first, last) = (from as i64 - scrolled, to as i64 - 1 - scrolled);
+        if first < -(term.history_size() as i64) {
+            return None;
+        }
+        if last < first {
+            return Some(String::new());
+        }
+        let last = last.min(term.bottommost_line().0 as i64);
+        let start = Point::new(Line(first as i32), Column(0));
+        let end = Point::new(Line(last as i32), term.last_column());
+        let mut text = term.bounds_to_string(start, end);
+        while text.ends_with('\n') {
+            text.pop();
+        }
+        Some(text)
+    }
+
+    /// Borra el historial y los bloques del panel (⌘⇧⌫).
+    pub fn clear_history(&self) {
+        {
+            let mut term = self.shared.term.lock();
+            term.grid_mut().clear_history();
+            term.selection = None;
+        }
+        self.with_blocks(|b| b.clear());
+        self.shared.request_redraw();
+    }
+
+    /// Líneas absolutas: desplazadas totales y filas de historial (para convertir a filas visibles).
+    pub fn scroll_info(&self) -> (u64, usize) {
+        let term = self.shared.term.lock();
+        (term.grid().total_scrolled(), term.history_size())
     }
 
     /// `TIOCSWINSZ` con el último tamaño de `resize_term`.

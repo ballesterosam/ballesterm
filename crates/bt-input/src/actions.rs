@@ -57,6 +57,16 @@ pub const ACTIONS: &[ActionDef] = &[
     term("edit.copy", &["cmd-c"]),
     term("edit.paste", &["cmd-v"]),
     term("edit.select_all", &["cmd-a"]),
+    // Bloques (§3.3). Los tres primeros son los de §4; el resto son atajos añadidos en la fase 3.
+    term("block.prev", &["cmd-up"]),
+    term("block.next", &["cmd-down"]),
+    term("block.copy_output", &["cmd-shift-c"]),
+    term("block.copy_command", &["cmd-alt-c"]),
+    term("block.copy_both", &["cmd-alt-shift-c"]),
+    term("block.rerun", &["cmd-shift-r"]),
+    term("block.toggle_fold", &["cmd-alt-f"]),
+    term("block.share", &["cmd-alt-s"]),
+    term("panel.clear", &["cmd-shift-backspace"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

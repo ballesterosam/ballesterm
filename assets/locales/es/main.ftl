@@ -40,3 +40,7 @@ time-now = ahora mismo
 time-minutes = hace { $n } min
 time-hours = hace { $n } h
 time-days = hace { $n } d
+
+# Bloques
+block-exit = ✗ exit { $code }
+block-collapsed = ▸ { $lines } líneas plegadas

@@ -40,3 +40,7 @@ time-now = just now
 time-minutes = { $n } min ago
 time-hours = { $n } h ago
 time-days = { $n } d ago
+
+# Bloques
+block-exit = ✗ exit { $code }
+block-collapsed = ▸ { $lines } lines hidden

@@ -3,6 +3,8 @@
 //! Los scripts van embebidos y se extraen a `<support>/shell/<versión>/` (solo se reescribe lo que
 //! difiere). `prepare` devuelve los argumentos y variables que hay que añadir al lanzar el shell.
 
+pub mod git;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
