@@ -248,10 +248,12 @@ impl Element for TerminalElement {
                 let color: Hsla = rgb(theme_c.cursor_color).into();
                 let cell = c.bounds;
                 let quad = match (c.shape, focused) {
+                    // Sin foco, cualquier forma se dibuja hueca: así se ve qué panel está activo.
+                    (_, false) => gpui::outline(cell, color, gpui::BorderStyle::Solid),
                     (CursorShape::Underline, _) => {
                         fill(Bounds::new(point(cell.origin.x, cell.origin.y + cell.size.height - px(2.)), size(cell.size.width, px(2.))), color)
                     }
-                    (CursorShape::HollowBlock, _) | (CursorShape::Block, false) => gpui::outline(cell, color, gpui::BorderStyle::Solid),
+                    (CursorShape::HollowBlock, _) => gpui::outline(cell, color, gpui::BorderStyle::Solid),
                     (CursorShape::Block, true) => fill(cell, color),
                     _ => fill(Bounds::new(cell.origin, size(px(2.), cell.size.height)), color),
                 };

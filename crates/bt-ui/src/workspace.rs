@@ -103,6 +103,8 @@ pub struct Workspace {
     active: usize,
     next_id: u64,
     renaming: Option<(u64, Entity<TextInput>, Subscription)>,
+    /// El shell por defecto se cierra solo al terminar (Ctrl+D, `exit`); los programas del bench no.
+    close_on_exit: bool,
     /// Menú contextual de una pestaña: id y posición del clic.
     menu: Option<(u64, Point<Pixels>)>,
     /// Clave de la ventana en el almacén de sesión y últimos límites conocidos `[x, y, w, h]`.
@@ -176,6 +178,12 @@ pub fn open_window(cx: &mut App, opts: WorkspaceOptions) -> Option<gpui::WindowH
 
 /// ⌘Q: confirma si hay procesos vivos, guarda la sesión y termina.
 pub fn quit(cx: &mut App) {
+    // La acción se despacha dentro de la actualización de una ventana: leerla ahora entra en pánico
+    // (la ventana está prestada). Se difiere hasta que termine el ciclo de efectos.
+    cx.defer(quit_now);
+}
+
+fn quit_now(cx: &mut App) {
     let handles: Vec<gpui::WindowHandle<Workspace>> = cx.windows().into_iter().filter_map(|w| w.downcast()).collect();
     let running = handles.iter().any(|h| h.read_with(cx, |ws, cx| ws.any_running(cx)).unwrap_or(false));
     let finish = |cx: &mut App| {
@@ -223,6 +231,7 @@ impl Workspace {
             active: 0,
             next_id: 0,
             renaming: None,
+            close_on_exit: opts.spawn.program.is_none(),
             menu: None,
             key: session::next_key(cx),
             bounds: None,
@@ -459,7 +468,13 @@ impl Workspace {
         }
         let pane_id = self.next_id;
         self.next_id += 1;
+        let born = std::time::Instant::now();
         let title = cx.subscribe_in(&terminal, window, move |ws, _, ev, window, cx| {
+            // Un shell que muere nada más nacer (dotfiles rotos) deja el aviso a la vista en vez de cerrarse.
+            if matches!(ev, TerminalEvent::Exited) && ws.close_on_exit && born.elapsed() > std::time::Duration::from_secs(1) {
+                cx.defer_in(window, move |ws, window, cx| ws.remove_pane(pane_id, window, cx));
+                return;
+            }
             if let TerminalEvent::TitleChanged = ev {
                 ws.sync_window_title(pane_id, window, cx);
                 ws.save_state(cx);
@@ -669,20 +684,32 @@ impl Workspace {
         let (tab_id, pane_id) = (tab.id, tab.active_pane);
         let running = tab.terminal().read(cx).has_running_process();
         self.confirm_then(running, window, cx, move |ws, window, cx| {
-            let Some(ix) = ws.index_of(tab_id) else { return };
-            let tab = &mut ws.tabs[ix];
-            let Some(next) = tab.tree.close(pane_id) else { return };
-            tab.panes.remove(&pane_id);
-            tab.active_pane = next;
-            if tab.zoomed == Some(pane_id) {
-                tab.zoomed = None;
+            if ws.index_of(tab_id).is_some() {
+                ws.remove_pane(pane_id, window, cx);
             }
-            if ix == ws.active {
-                window.focus(&ws.tabs[ix].terminal().focus_handle(cx));
-            }
-            ws.save_state(cx);
-            cx.notify();
         });
+    }
+
+    /// Quita un panel sin confirmar (su proceso ya terminó o el usuario confirmó); si era el único, cierra la pestaña.
+    fn remove_pane(&mut self, pane_id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.tabs.iter().position(|t| t.panes.contains_key(&pane_id)) else { return };
+        let tab = &mut self.tabs[ix];
+        if tab.tree.len() <= 1 {
+            return self.close_tab(ix, true, window, cx);
+        }
+        let Some(next) = tab.tree.close(pane_id) else { return };
+        tab.panes.remove(&pane_id);
+        if tab.active_pane == pane_id {
+            tab.active_pane = next;
+        }
+        if tab.zoomed == Some(pane_id) {
+            tab.zoomed = None;
+        }
+        if ix == self.active {
+            window.focus(&self.tabs[ix].terminal().focus_handle(cx));
+        }
+        self.save_state(cx);
+        cx.notify();
     }
 
     fn focus_dir(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
@@ -736,7 +763,7 @@ impl Workspace {
             .overflow_hidden()
             .child(tab.panes[&id].terminal.clone())
             // Atenuación 70 %: velo del color de fondo sobre los paneles sin foco (no captura el ratón).
-            .when(inactive, |d| d.child(div().absolute().size_full().bg(tint(th.bg, 0.3))))
+            .when(inactive, |d| d.child(div().absolute().top_0().left_0().size_full().bg(tint(th.bg, 0.3))))
             .into_any_element()
     }
 
@@ -1024,6 +1051,8 @@ impl Workspace {
             div()
                 .id("menu-backdrop")
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, cx| {
@@ -1045,6 +1074,9 @@ impl Workspace {
                         .bg(rgb(th.surface))
                         .border_1()
                         .border_color(rgb(th.border))
+                        // Pulsar dentro del menú no debe llegar al fondo, que lo cierra antes de que el clic termine.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         .child(item("m-rename", t!("tab-rename"), |ws, id, w, cx| ws.start_rename(id, w, cx)))
                         .child(item("m-dup", t!("tab-duplicate"), |ws, id, w, cx| ws.duplicate(id, w, cx)))
                         .child(item("m-close", t!("tab-close"), |ws, id, w, cx| {

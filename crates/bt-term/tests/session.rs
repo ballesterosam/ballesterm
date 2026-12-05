@@ -57,10 +57,11 @@ fn echo_reaches_grid_and_exit_code() {
 
 #[test]
 fn has_controlling_tty_and_size() {
-    let (s, rx) = spawn("/bin/sh", &["-c", "stty size; test -t 0 && [ \"$(ps -o tpgid= -p $$)\" -eq $$ ] && echo ctty"]);
+    let (s, rx) = spawn("/bin/sh", &["-c", "stty size; test -t 0 && [ \"$(ps -o tpgid= -p $$)\" -eq $$ ] && echo ctty; test -w /dev/tty && echo devtty"]);
     wait_exit(&rx);
     assert_eq!(row_text(&s, 0), "24 80");
     assert_eq!(row_text(&s, 1), "ctty");
+    assert_eq!(row_text(&s, 2), "devtty");
 }
 
 #[test]
@@ -175,4 +176,26 @@ fn drop_hangs_up_shell() {
         assert!(start.elapsed() < Duration::from_secs(5), "el shell sigue vivo");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+
+/// Regresión: zsh, dash y ksh no recuperan la ctty por su cuenta (bash sí) y `sudo` fallaba.
+#[test]
+fn every_shell_has_controlling_tty() {
+    for sh in ["/bin/zsh", "/bin/dash", "/bin/ksh", "/bin/sh"] {
+        let (s, rx) = spawn(sh, &["-c", "[ \"$(ps -o tpgid= -p $$)\" -eq $$ ] && echo ctty"]);
+        wait_exit(&rx);
+        assert_eq!(row_text(&s, 0), "ctty", "{sh}");
+    }
+}
+
+#[test]
+fn sudo_can_prompt_in_interactive_zsh() {
+    let (s, _rx) = spawn("/bin/zsh", &["-f", "-i"]);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    s.write(b"sudo -k; sudo true\n");
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let screen = screen(&s);
+    assert!(screen.contains("Password:") && !screen.contains("terminal is required"), "{screen}");
+    s.write(&[3]);
 }

@@ -1,7 +1,7 @@
-//! Creación del PTY y lanzamiento del shell con `posix_spawn` (§6.5).
+//! Creación del PTY y lanzamiento del shell (§6.5).
 //!
-//! En macOS, `POSIX_SPAWN_SETSID` se aplica antes que las file actions, así que abrir el
-//! esclavo con `addopen` lo convierte en terminal controladora sin necesidad de `fork`.
+//! `posix_spawn` + `SETSID` no deja al hijo con terminal controladora (el `open` del esclavo
+//! no la adquiere), así que se lanza con `fork`/`exec` (`pre_exec`): `setsid` + `TIOCSCTTY`.
 
 use std::ffi::{CString, OsStr};
 use std::io;
@@ -41,9 +41,6 @@ pub struct SpawnOptions {
     pub env: Vec<(String, String)>,
 }
 
-/// `<sys/spawn.h>`; el crate libc no lo exporta.
-const POSIX_SPAWN_SETSID: libc::c_int = 0x0400;
-
 pub struct Pty {
     pub master: OwnedFd,
     pub pid: libc::pid_t,
@@ -53,9 +50,6 @@ fn cstr(s: impl AsRef<OsStr>) -> io::Result<CString> {
     CString::new(s.as_ref().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
 }
 
-fn check(r: libc::c_int) -> io::Result<()> {
-    if r == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(r)) }
-}
 
 pub fn spawn(opts: &SpawnOptions, size: TermSize) -> io::Result<Pty> {
     let mut master: RawFd = -1;
@@ -81,55 +75,47 @@ pub fn spawn(opts: &SpawnOptions, size: TermSize) -> io::Result<Pty> {
             (shell.clone(), format!("-{base}"))
         }
     };
-    let program_c = cstr(&program)?;
-    let mut argv_c = vec![cstr(&argv0)?];
-    for a in &opts.args {
-        argv_c.push(cstr(a)?);
-    }
-    let mut argv: Vec<*mut libc::c_char> = argv_c.iter().map(|c| c.as_ptr() as *mut _).collect();
-    argv.push(ptr::null_mut());
-
     let envp_c = build_env(&opts.env)?;
-    let mut envp: Vec<*mut libc::c_char> = envp_c.iter().map(|c| c.as_ptr() as *mut _).collect();
-    envp.push(ptr::null_mut());
 
-    // SAFETY: name es la ruta NUL-terminada del esclavo que rellenó openpty.
-    let slave_path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_owned();
-
-    unsafe {
-        let mut fa: libc::posix_spawn_file_actions_t = ptr::null_mut();
-        check(libc::posix_spawn_file_actions_init(&mut fa))?;
-        let mut attr: libc::posix_spawnattr_t = ptr::null_mut();
-        check(libc::posix_spawnattr_init(&mut attr))?;
-        let result = (|| -> io::Result<libc::pid_t> {
-            check(libc::posix_spawn_file_actions_addopen(&mut fa, 0, slave_path.as_ptr(), libc::O_RDWR, 0))?;
-            check(libc::posix_spawn_file_actions_adddup2(&mut fa, 0, 1))?;
-            check(libc::posix_spawn_file_actions_adddup2(&mut fa, 0, 2))?;
-            if let Some(cwd) = &opts.cwd {
-                let cwd_c = cstr(cwd.as_os_str())?;
-                check(libc::posix_spawn_file_actions_addchdir_np(&mut fa, cwd_c.as_ptr()))?;
-            }
-            // Señales por defecto y máscara vacía en el hijo.
-            let mut all: libc::sigset_t = 0;
-            libc::sigfillset(&mut all);
-            let mut none: libc::sigset_t = 0;
-            libc::sigemptyset(&mut none);
-            check(libc::posix_spawnattr_setsigdefault(&mut attr, &all))?;
-            check(libc::posix_spawnattr_setsigmask(&mut attr, &none))?;
-            let flags = POSIX_SPAWN_SETSID
-                | libc::POSIX_SPAWN_CLOEXEC_DEFAULT
-                | libc::POSIX_SPAWN_SETSIGDEF
-                | libc::POSIX_SPAWN_SETSIGMASK;
-            check(libc::posix_spawnattr_setflags(&mut attr, flags as libc::c_short))?;
-            let mut pid: libc::pid_t = 0;
-            check(libc::posix_spawnp(&mut pid, program_c.as_ptr(), &fa, &attr, argv.as_ptr(), envp.as_ptr()))?;
-            Ok(pid)
-        })();
-        libc::posix_spawn_file_actions_destroy(&mut fa);
-        libc::posix_spawnattr_destroy(&mut attr);
-        drop(slave);
-        Ok(Pty { master, pid: result? })
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let dup = |fd: &OwnedFd| fd.try_clone().map(Stdio::from);
+    let mut cmd = Command::new(&program);
+    cmd.arg0(&argv0).args(&opts.args).env_clear();
+    for kv in &envp_c {
+        let bytes = kv.as_bytes();
+        if let Some(eq) = bytes.iter().position(|&b| b == b'=') {
+            cmd.env(std::ffi::OsString::from_vec(bytes[..eq].to_vec()), std::ffi::OsString::from_vec(bytes[eq + 1..].to_vec()));
+        }
     }
+    if let Some(cwd) = &opts.cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.stdin(dup(&slave)?).stdout(dup(&slave)?).stderr(dup(&slave)?);
+    // SAFETY: solo se llama a funciones async-signal-safe (signal, setsid, ioctl, close).
+    unsafe {
+        cmd.pre_exec(|| {
+            for sig in 1..32 {
+                libc::signal(sig, libc::SIG_DFL);
+            }
+            // Sesión nueva y terminal controladora explícita: abrir el esclavo no basta en macOS
+            // (zsh, dash o ksh se quedan sin ctty y `sudo` no puede abrir /dev/tty).
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for fd in 3..256 {
+                libc::close(fd);
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    let pid = child.id() as libc::pid_t;
+    // El hijo se recoge por pid (waitpid en la sesión); soltar `Child` no lo espera ni lo mata.
+    drop(child);
+    drop(slave);
+    Ok(Pty { master, pid })
 }
 
 fn build_env(extra: &[(String, String)]) -> io::Result<Vec<CString>> {
