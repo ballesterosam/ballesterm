@@ -52,6 +52,7 @@ actions!(
         BlockRerun,
         BlockToggleFold,
         BlockShare,
+        BlockSaveToWiki,
         ClearPanel,
         InputToggleMode,
         FindOpen,
@@ -175,6 +176,30 @@ pub enum TerminalEvent {
     TitleChanged,
     Exited,
     Bell,
+    /// OSC 133;D: un comando terminó (con su código de salida, si el shell lo da).
+    CommandFinished(Option<i32>),
+    /// «Guardar en la wiki…» sobre un bloque: su comando y su salida.
+    SaveBlock { command: String, output: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlockBtn {
+    Copy,
+    Note,
+}
+
+/// Si la terminal admite que se le envíe un comando ahora (notas, §3.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunState {
+    /// Prompt esperando entrada.
+    Ready,
+    /// Hay un comando en ejecución.
+    Busy,
+    /// Pantalla alternativa (vim, less…): nunca se envía nada.
+    AltScreen,
+    /// Sin integración del shell (ssh, shell sin marcas): no se sabe cuándo termina un comando.
+    NoIntegration,
+    Exited,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -243,6 +268,10 @@ pub struct TerminalView {
     pub(crate) block_decos: Vec<blocks::BlockDeco>,
     /// Cápsulas del último frame (clic = seleccionar el bloque).
     pub(crate) block_hits: Vec<(Bounds<Pixels>, bt_term::BlockId)>,
+    /// Botones del bloque seleccionado (copiar bloque, guardar como nota).
+    pub(crate) block_btns: Vec<(Bounds<Pixels>, BlockBtn)>,
+    /// Botón de bloque bajo el puntero (resalte y mano).
+    pub(crate) hover_btn: Option<BlockBtn>,
     pub(crate) chips: element::ChipCache,
 
     /// Editor de entrada, historial con ⌃R y fantasma (§3.4).
@@ -396,6 +425,8 @@ impl TerminalView {
             selected_block: None,
             block_decos: Vec::new(),
             block_hits: Vec::new(),
+            block_btns: Vec::new(),
+            hover_btn: None,
             chips: Default::default(),
             snap: GridSnapshot::default(),
             info: None,
@@ -882,6 +913,17 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
+        // Botones del bloque seleccionado.
+        if ev.button == MouseButton::Left
+            && let Some(&(_, btn)) = self.block_btns.iter().find(|(b, _)| b.contains(&ev.position))
+        {
+            match btn {
+                BlockBtn::Copy => self.block_copy_both(&BlockCopyBoth, window, cx),
+                BlockBtn::Note => self.block_save_to_wiki(&BlockSaveToWiki, window, cx),
+            }
+            cx.stop_propagation();
+            return;
+        }
         // Clic en la cápsula de un bloque: lo selecciona.
         if ev.button == MouseButton::Left
             && let Some(&(_, id)) = self.block_hits.iter().find(|(b, _)| b.contains(&ev.position))
@@ -934,6 +976,11 @@ impl TerminalView {
     pub(crate) fn on_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         let Some(l) = self.layout else { return };
         let inside = l.bounds.contains(&ev.position);
+        let hovered = self.block_btns.iter().find(|(b, _)| b.contains(&ev.position)).map(|(_, k)| *k);
+        if hovered != self.hover_btn {
+            self.hover_btn = hovered;
+            cx.notify();
+        }
         if self.selecting {
             self.drag_selection(ev.position, cx);
             return;
@@ -1256,7 +1303,7 @@ impl gpui::EntityInputHandler for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_blink(window, cx);
-        let cursor = if self.hover_link.is_some() {
+        let cursor = if self.hover_link.is_some() || self.hover_btn.is_some() {
             CursorStyle::PointingHand
         } else if self.reports_mouse(window.modifiers().shift) {
             CursorStyle::Arrow
@@ -1288,6 +1335,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::block_rerun))
             .on_action(cx.listener(Self::block_toggle_fold))
             .on_action(cx.listener(Self::block_share))
+            .on_action(cx.listener(Self::block_save_to_wiki))
             .on_action(cx.listener(Self::clear_panel))
             .on_action(cx.listener(Self::toggle_input_mode))
             .on_action(cx.listener(Self::find_open))

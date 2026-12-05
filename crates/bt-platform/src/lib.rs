@@ -6,3 +6,4 @@ pub mod ports;
 pub mod notify;
 pub mod stats;
 pub mod cli;
+pub mod files;

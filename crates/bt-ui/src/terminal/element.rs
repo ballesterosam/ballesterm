@@ -63,12 +63,16 @@ pub(crate) struct ChipCache {
 /// Cápsula (o rótulo de bloque plegado) lista para pintar.
 struct ChipPaint {
     bg: Option<Bounds<Pixels>>,
+    /// Mezcla del fondo con el color de acento (0 = cápsula normal; botones: más al pasar el ratón).
+    tint: f32,
     origin: gpui::Point<Pixels>,
     line: ShapedLine,
 }
 
 const CHIP_STATUS: u8 = 0;
 const CHIP_FOLD: u8 = 1;
+const CHIP_COPY: u8 = 2;
+const CHIP_NOTE: u8 = 3;
 
 #[derive(Clone, Copy)]
 struct Deco {
@@ -298,7 +302,8 @@ impl Element for TerminalElement {
             }
             for c in &pp.bufs.chips {
                 if let Some(bg) = c.bg {
-                    window.paint_quad(fill(bg, rgb(theme_c.chip_bg)));
+                    let base = if c.tint > 0.0 { bt_config::theme::mix(theme_c.chip_bg, theme_c.accent, c.tint) } else { theme_c.chip_bg };
+                    window.paint_quad(fill(bg, rgb(base)));
                 }
                 let _ = c.line.paint(c.origin, m.line_height, window, cx);
             }
@@ -684,6 +689,7 @@ fn layout_blocks(
     bufs.block_outline = None;
     bufs.chips.clear();
     view.block_hits.clear();
+    view.block_btns.clear();
     let Some(info) = view.info else { return };
     // Pantalla alternativa (vim, htop): sin decoración. La rejilla alterna tiene su propio contador.
     if info.mode.contains(bt_term::alacritty_terminal::term::TermMode::ALT_SCREEN) {
@@ -727,7 +733,7 @@ fn layout_blocks(
                 let line = chip_line(view, d.id, CHIP_FOLD, sig, theme.muted, window, |_| {
                     bt_i18n::t!("block-collapsed", lines = d.out_rows() as i64)
                 });
-                bufs.chips.push(ChipPaint { bg: None, origin: point(left + m.cell_width, row_y(c0)), line });
+                bufs.chips.push(ChipPaint { bg: None, tint: 0.0, origin: point(left + m.cell_width, row_y(c0)), line });
             }
         }
         // Cápsula de estado a la derecha de la cabecera (fija arriba si la cabecera salió).
@@ -737,14 +743,31 @@ fn layout_blocks(
             let w = line.width + px(10.);
             let x = (right - w - px(4.)).max(left);
             let cb = Bounds::new(point(x, row_y(top)), size(w, lh));
-            bufs.chips.push(ChipPaint { bg: Some(cb), origin: point(x + px(5.), row_y(top)), line });
+            bufs.chips.push(ChipPaint { bg: Some(cb), tint: 0.0, origin: point(x + px(5.), row_y(top)), line });
             view.block_hits.push((cb, d.id));
+        }
+        // Botones para el ratón en el bloque seleccionado: copiar el bloque entero y guardarlo como nota.
+        if selected == Some(d.id) {
+            let mut x = if d.running { right - px(4.) } else { view.block_hits.last().map_or(right - px(4.), |(b, _)| b.origin.x) - px(6.) };
+            for (kind, btn, key) in [(CHIP_NOTE, super::BlockBtn::Note, "block-btn-note"), (CHIP_COPY, super::BlockBtn::Copy, "block-btn-copy")] {
+                let line = chip_line(view, d.id, kind, 0, theme.fg, window, |_| bt_i18n::t!(key));
+                let w = line.width + px(10.);
+                x = (x - w).max(left);
+                let cb = Bounds::new(point(x, row_y(top)), size(w, lh));
+                let tint = if view.hover_btn == Some(btn) { 0.55 } else { 0.18 };
+                bufs.chips.push(ChipPaint { bg: Some(cb), tint, origin: point(x + px(5.), row_y(top)), line });
+                view.block_btns.push((cb, btn));
+                x -= px(4.);
+            }
         }
     }
     // Poda: solo los bloques visibles conservan texto conformado.
     if view.chips.map.len() > 256 {
         let ids: std::collections::HashSet<_> = decos.iter().map(|d| d.id).collect();
         view.chips.map.retain(|(id, _), _| ids.contains(id));
+    }
+    if view.block_btns.is_empty() {
+        view.hover_btn = None;
     }
     view.block_decos = decos;
 }

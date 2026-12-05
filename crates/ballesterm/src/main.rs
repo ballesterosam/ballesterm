@@ -90,6 +90,9 @@ fn main() {
         if bench.is_some() {
             let mut config = bt_config::Config::default();
             config.terminal.prewarm = !bench.as_ref().is_some_and(|b| b.no_prewarm);
+            if let Some(dir) = bench.as_ref().and_then(|b| b.wiki_dir()) {
+                config.wiki.global_dir = dir.to_string_lossy().into_owned();
+            }
             bt_ui::init(cx, config, None);
             bt_ui::workspace::install(cx, reactor.clone(), bench.as_ref().and_then(|b| b.session_path()));
         } else {

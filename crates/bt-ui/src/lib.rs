@@ -6,7 +6,8 @@ pub mod toasts;
 pub mod complete;
 pub mod history;
 pub mod keymap;
-pub mod markdown;
+pub mod note;
+pub mod note_editor;
 pub mod pane_tree;
 pub mod session;
 pub mod settings;
@@ -15,6 +16,7 @@ pub mod theme;
 pub mod widgets;
 pub mod workspace;
 
+pub use note::RunPrompt;
 pub use workspace::Workspace;
 
 /// Instala la configuración (y con ella tema, idioma y atajos). `path = None`: valores dados, sin

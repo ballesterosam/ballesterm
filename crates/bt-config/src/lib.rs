@@ -25,6 +25,7 @@ pub struct Config {
     pub history: History,
     pub agents: Agents,
     pub ports: Ports,
+    pub wiki: Wiki,
     /// `"accion.id" = "cmd-shift-a"`; vacío = atajos por defecto.
     pub keybindings: BTreeMap<String, String>,
 }
@@ -41,6 +42,7 @@ impl Default for Config {
             history: History::default(),
             agents: Agents::default(),
             ports: Ports::default(),
+            wiki: Wiki::default(),
             keybindings: BTreeMap::new(),
         }
     }
@@ -89,6 +91,51 @@ impl Ports {
     /// Valores usables: un escaneo más rápido que 500 ms o una sonda de más de 2 s no tienen sentido.
     pub fn sanitized(&self) -> Ports {
         Ports { scan_interval_ms: self.scan_interval_ms.clamp(500, 60_000), probe_timeout_ms: self.probe_timeout_ms.clamp(20, 2000) }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenIn {
+    SplitRight,
+    SplitDown,
+    Replace,
+}
+
+/// `[wiki]` (§3.7, §6.13).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Wiki {
+    /// Carpeta de la wiki global; vacía = `~/.config/ballesterm/wiki`. Admite `~/`.
+    pub global_dir: String,
+    /// Carpeta de la wiki de proyecto, relativa a la raíz del proyecto.
+    pub project_dir: String,
+    /// Dónde se abre una nota: `split_right`, `split_down` o `replace` (sustituye el panel activo).
+    pub open_in: OpenIn,
+    /// Espera tras la última pulsación antes de guardar la nota (ms).
+    pub autosave_ms: u32,
+}
+
+impl Default for Wiki {
+    fn default() -> Self {
+        Self { global_dir: String::new(), project_dir: ".ballesterm/wiki".into(), open_in: OpenIn::SplitRight, autosave_ms: 500 }
+    }
+}
+
+impl Wiki {
+    /// Carpeta global resuelta (`home` = `$HOME`). `None` si no se puede determinar.
+    pub fn global_root(&self, home: Option<&Path>) -> Option<PathBuf> {
+        let dir = self.global_dir.trim();
+        if dir.is_empty() {
+            return Some(home?.join(".config/ballesterm/wiki"));
+        }
+        if dir == "~" {
+            return Some(home?.to_path_buf());
+        }
+        match dir.strip_prefix("~/") {
+            Some(rest) => Some(home?.join(rest)),
+            None => Some(PathBuf::from(dir)),
+        }
     }
 }
 
@@ -335,6 +382,11 @@ impl Config {
         w.right_sidebar_width = w.right_sidebar_width.clamp(120.0, 800.0);
         self.terminal.scrollback_lines = self.terminal.scrollback_lines.min(MAX_SCROLLBACK);
         self.history.max_entries = self.history.max_entries.clamp(1_000, 10_000_000);
+        self.wiki.autosave_ms = self.wiki.autosave_ms.clamp(100, 10_000);
+        // Debe ser una ruta relativa y sin `..`: la wiki de proyecto no puede salirse del proyecto.
+        let pd = self.wiki.project_dir.trim().trim_matches('/');
+        let ok = !pd.is_empty() && !Path::new(pd).components().any(|c| !matches!(c, std::path::Component::Normal(_)));
+        self.wiki.project_dir = if ok { pd.to_owned() } else { Wiki::default().project_dir };
     }
 
     /// Programa del shell: `None` = `$SHELL` como login shell.
@@ -356,6 +408,25 @@ mod tests {
         assert_eq!(c.history.ignore, ["*x*"]);
         assert_eq!(Config::default().input.mode, InputMode::Ballesterm);
         assert_eq!(Config::default().history.max_entries, 100_000);
+    }
+
+    #[test]
+    fn wiki_section() {
+        let d = Config::default();
+        assert_eq!((d.wiki.autosave_ms, d.wiki.global_dir.as_str()), (500, ""));
+        let home = Path::new("/h");
+        assert_eq!(d.wiki.global_root(Some(home)), Some(PathBuf::from("/h/.config/ballesterm/wiki")));
+        assert_eq!(d.wiki.global_root(None), None);
+        let c = Config::parse("[wiki]\nglobal_dir = \"~/notas\"\nautosave_ms = 1\n").unwrap();
+        assert_eq!(c.wiki.autosave_ms, 100);
+        assert_eq!(c.wiki.global_root(Some(home)), Some(PathBuf::from("/h/notas")));
+        assert_eq!((d.wiki.project_dir.as_str(), d.wiki.open_in), (".ballesterm/wiki", OpenIn::SplitRight));
+        let c = Config::parse("[wiki]\nproject_dir = \"../fuera\"\nopen_in = \"replace\"\n").unwrap();
+        assert_eq!((c.wiki.project_dir.as_str(), c.wiki.open_in), (".ballesterm/wiki", OpenIn::Replace));
+        assert_eq!(Config::parse("[wiki]\nproject_dir = \"docs/wiki/\"\n").unwrap().wiki.project_dir, "docs/wiki");
+        assert!(Config::parse("[wiki]\nopen_in = \"x\"\n").is_err());
+        let c = Config::parse("[wiki]\nglobal_dir = \"/abs/vault\"\n").unwrap();
+        assert_eq!(c.wiki.global_root(None), Some(PathBuf::from("/abs/vault")));
     }
 
     #[test]

@@ -188,6 +188,13 @@ impl PaneTree {
         ok
     }
 
+    /// Pone `new` como primer panel (junto a la barra izquierda, o arriba del todo) ocupando `ratio`.
+    pub fn prepend(&mut self, axis: Axis, new: PaneId, ratio: f32) {
+        let old = std::mem::replace(&mut self.root, Node::Leaf(0));
+        self.root = Node::Split { id: self.next_split, axis, ratio, a: Box::new(Node::Leaf(new)), b: Box::new(old) };
+        self.next_split += 1;
+    }
+
     /// Cierra `id`. Devuelve el panel que recibe el foco, o `None` si era el único (o no existe).
     pub fn close(&mut self, id: PaneId) -> Option<PaneId> {
         self.root.remove(id)

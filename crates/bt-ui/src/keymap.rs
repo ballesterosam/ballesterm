@@ -20,6 +20,11 @@ fn binding(id: &str, keys: &str, ctx: Option<&str>) -> Option<KeyBinding> {
         "app.activity" => KeyBinding::new(keys, ToggleActivity, ctx),
         "sidebar.ports" => KeyBinding::new(keys, TogglePorts, ctx),
         "agent.jump_waiting" => KeyBinding::new(keys, JumpWaiting, ctx),
+        "sidebar.wiki" => KeyBinding::new(keys, ToggleWiki, ctx),
+        "wiki.new_note" => KeyBinding::new(keys, WikiNewNote, ctx),
+        "wiki.new_folder" => KeyBinding::new(keys, WikiNewFolder, ctx),
+        "wiki.open" => KeyBinding::new(keys, WikiOpen, ctx),
+        "wiki.search" => KeyBinding::new(keys, WikiSearch, ctx),
         "agents.install" => KeyBinding::new(keys, AgentsInstall, ctx),
         "agents.uninstall" => KeyBinding::new(keys, AgentsUninstall, ctx),
         "window.new" => KeyBinding::new(keys, NewWindow, ctx),
@@ -64,6 +69,7 @@ fn binding(id: &str, keys: &str, ctx: Option<&str>) -> Option<KeyBinding> {
         "block.rerun" => KeyBinding::new(keys, terminal::BlockRerun, ctx),
         "block.toggle_fold" => KeyBinding::new(keys, terminal::BlockToggleFold, ctx),
         "block.share" => KeyBinding::new(keys, terminal::BlockShare, ctx),
+        "block.save_to_wiki" => KeyBinding::new(keys, terminal::BlockSaveToWiki, ctx),
         "panel.clear" => KeyBinding::new(keys, terminal::ClearPanel, ctx),
         "find.open" => KeyBinding::new(keys, terminal::FindOpen, ctx),
         "find.next" => KeyBinding::new(keys, terminal::FindNext, ctx),
@@ -82,6 +88,7 @@ pub fn bind_all(cx: &mut App, overrides: &BTreeMap<String, String>) -> Vec<Strin
     let mut warnings = resolved.warnings;
     cx.clear_key_bindings();
     crate::widgets::input::bind_keys(cx);
+    crate::note_editor::bind_keys(cx);
     let mut out = Vec::new();
     for b in &resolved.bindings {
         if !b.keys.split_whitespace().all(|s| Keystroke::parse(s).is_ok()) {

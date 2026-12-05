@@ -856,7 +856,9 @@ dependencies = [
 name = "bt-wiki"
 version = "0.0.1"
 dependencies = [
+ "nucleo-matcher",
  "pulldown-cmark",
+ "tempfile",
 ]
 
 [[package]]

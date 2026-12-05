@@ -22,6 +22,9 @@ pub struct WindowState {
     pub bounds: Option<[f32; 4]>,
     pub active_tab: usize,
     pub tabs: Vec<TabState>,
+    /// La barra izquierda muestra la wiki (en vez de la lista de pestañas).
+    #[serde(default)]
+    pub left_wiki: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,20 +48,31 @@ pub enum SplitAxis {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum NodeState {
     Leaf { cwd: Option<String> },
+    /// Panel de Nota (§3.7).
+    Note { path: String },
     Split { axis: SplitAxis, ratio: f32, a: Box<NodeState>, b: Box<NodeState> },
 }
 
 impl NodeState {
     pub fn leaf_count(&self) -> usize {
         match self {
-            NodeState::Leaf { .. } => 1,
+            NodeState::Leaf { .. } | NodeState::Note { .. } => 1,
             NodeState::Split { a, b, .. } => a.leaf_count() + b.leaf_count(),
+        }
+    }
+
+    /// Paneles de terminal (una pestaña siempre tiene al menos uno; las notas no cuentan).
+    pub fn terminal_count(&self) -> usize {
+        match self {
+            NodeState::Leaf { .. } => 1,
+            NodeState::Note { .. } => 0,
+            NodeState::Split { a, b, .. } => a.terminal_count() + b.terminal_count(),
         }
     }
 
     fn depth(&self) -> usize {
         match self {
-            NodeState::Leaf { .. } => 1,
+            NodeState::Leaf { .. } | NodeState::Note { .. } => 1,
             NodeState::Split { a, b, .. } => 1 + a.depth().max(b.depth()),
         }
     }
@@ -104,7 +118,8 @@ impl Session {
         self.windows.truncate(MAX_WINDOWS);
         for w in &mut self.windows {
             w.tabs.truncate(MAX_TABS);
-            w.tabs.retain(|t| t.root.depth() <= MAX_DEPTH);
+            // Una pestaña sin terminal (solo notas) no se puede restaurar.
+            w.tabs.retain(|t| t.root.depth() <= MAX_DEPTH && t.root.terminal_count() > 0);
             for t in &mut w.tabs {
                 t.root.clamp_ratios();
                 t.active_pane = t.active_pane.min(t.root.leaf_count() - 1);
@@ -155,6 +170,7 @@ mod tests {
                     root: NodeState::Split { axis: SplitAxis::Horizontal, ratio: 0.3, a: Box::new(leaf("/a")), b: Box::new(leaf("/b")) },
                 },
             ],
+            left_wiki: true,
         }])
     }
 
@@ -204,7 +220,7 @@ mod tests {
         if let NodeState::Split { ratio, .. } = &mut s.windows[0].tabs[1].root {
             *ratio = 7.0;
         }
-        s.windows.push(WindowState { bounds: None, active_tab: 0, tabs: vec![] });
+        s.windows.push(WindowState { bounds: None, active_tab: 0, tabs: vec![], left_wiki: false });
         let s = s.sanitized().unwrap();
         assert_eq!(s.windows.len(), 1, "las ventanas sin pestañas se descartan");
         let w = &s.windows[0];
@@ -219,7 +235,23 @@ mod tests {
         for _ in 0..20 {
             n = NodeState::Split { axis: SplitAxis::Vertical, ratio: 0.5, a: Box::new(n), b: Box::new(leaf("/")) };
         }
-        let s = Session::new(vec![WindowState { bounds: None, active_tab: 0, tabs: vec![TabState { name: None, active_pane: 0, root: n }] }]);
+        let s = Session::new(vec![WindowState { bounds: None, active_tab: 0, tabs: vec![TabState { name: None, active_pane: 0, root: n }], left_wiki: false }]);
         assert_eq!(s.sanitized(), None);
+    }
+
+    #[test]
+    fn note_panes_roundtrip_and_tabs_need_a_terminal() {
+        let note = || NodeState::Note { path: "/w/a.md".into() };
+        let ok = NodeState::Split { axis: SplitAxis::Horizontal, ratio: 0.5, a: Box::new(leaf("/a")), b: Box::new(note()) };
+        let only_notes = NodeState::Split { axis: SplitAxis::Vertical, ratio: 0.5, a: Box::new(note()), b: Box::new(note()) };
+        let tab = |root| TabState { name: None, active_pane: 1, root };
+        let s = Session::new(vec![WindowState { bounds: None, active_tab: 0, tabs: vec![tab(ok.clone()), tab(only_notes)], left_wiki: false }]);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""kind":"note""#));
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+        let s = back.sanitized().unwrap();
+        assert_eq!(s.windows[0].tabs.len(), 1, "la pestaña de solo notas se descarta");
+        assert_eq!((s.windows[0].tabs[0].root.leaf_count(), s.windows[0].tabs[0].root.terminal_count()), (2, 1));
     }
 }

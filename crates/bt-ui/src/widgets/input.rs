@@ -47,6 +47,8 @@ pub fn bind_keys(cx: &mut App) {
 pub enum InputEvent {
     Submit(String),
     Cancel,
+    /// El texto cambió (no el cursor ni la selección).
+    Changed,
 }
 
 pub struct TextInput {
@@ -72,6 +74,10 @@ impl TextInput {
         }
     }
 
+    pub fn text(&self) -> &str {
+        self.buf.text()
+    }
+
     /// Sustituye el contenido y lo deja seleccionado (renombrar).
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.buf.take();
@@ -85,7 +91,16 @@ impl TextInput {
     }
 
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut LineBuffer)) {
+        let before = self.buf.text().len();
+        let before_text = (before <= 4096).then(|| self.buf.text().to_owned());
         f(&mut self.buf);
+        let changed = match before_text {
+            Some(t) => t != self.buf.text(),
+            None => true,
+        };
+        if changed {
+            cx.emit(InputEvent::Changed);
+        }
         cx.notify();
     }
 

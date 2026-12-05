@@ -55,6 +55,12 @@ pub const ACTIONS: &[ActionDef] = &[
     a("app.activity", &["cmd-shift-m"]),
     a("sidebar.ports", &["cmd-shift-l"]),
     a("agent.jump_waiting", &["cmd-shift-j"]),
+    // Wiki (§3.7): barra izquierda con el árbol de notas.
+    a("sidebar.wiki", &["cmd-shift-e"]),
+    a("wiki.new_note", &["cmd-alt-n"]),
+    a("wiki.new_folder", &["cmd-alt-shift-n"]),
+    a("wiki.open", &["cmd-p"]),
+    a("wiki.search", &["cmd-shift-f"]),
     // Sin atajo por defecto: se lanzan desde el panel de Agentes (y la paleta, en la fase 5).
     a("agents.install", &[]),
     a("agents.uninstall", &[]),
@@ -73,6 +79,7 @@ pub const ACTIONS: &[ActionDef] = &[
     term("block.rerun", &["cmd-shift-r"]),
     term("block.toggle_fold", &["cmd-alt-f"]),
     term("block.share", &["cmd-alt-s"]),
+    term("block.save_to_wiki", &["cmd-alt-w"]),
     term("panel.clear", &["cmd-shift-backspace"]),
     term("input.toggle_mode", &["cmd-shift-i"]),
     term("find.open", &["cmd-f"]),

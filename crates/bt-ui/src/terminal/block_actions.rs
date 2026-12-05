@@ -10,7 +10,7 @@ use gpui::{ClipboardItem, Context, Window};
 
 use super::blocks;
 use super::{
-    BlockCopyBoth, BlockCopyCommand, BlockCopyOutput, BlockNext, BlockPrev, BlockRerun, BlockShare, BlockToggleFold, ClearPanel,
+    BlockCopyBoth, BlockCopyCommand, BlockCopyOutput, BlockNext, BlockPrev, BlockRerun, BlockSaveToWiki, BlockShare, BlockToggleFold, ClearPanel,
     TerminalEvent, TerminalView,
 };
 
@@ -22,7 +22,10 @@ impl TerminalView {
     pub(super) fn on_shell_mark(&mut self, mark: ShellMark, window: &mut Window, cx: &mut Context<Self>) {
         self.editor_on_mark(&mark.kind, cx);
         match mark.kind {
-            MarkKind::CommandFinished(_) => self.record_history(),
+            MarkKind::CommandFinished(code) => {
+                self.record_history();
+                cx.emit(TerminalEvent::CommandFinished(code));
+            }
             MarkKind::PromptStart => self.offer_history_import(window, cx),
             _ => {}
         }
@@ -51,6 +54,54 @@ impl TerminalView {
             });
         })
         .detach();
+    }
+
+    /// Estado para enviar comandos desde fuera (notas).
+    pub fn run_state(&self) -> super::RunState {
+        use super::RunState::*;
+        if self.exited.is_some() {
+            return Exited;
+        }
+        if self.session.term().lock().mode().contains(TermMode::ALT_SCREEN) {
+            return AltScreen;
+        }
+        if !self.settings.shell_integration {
+            return NoIntegration;
+        }
+        match self.session.with_blocks(|s| s.state()) {
+            ShellState::Prompt { input_ready: true } => Ready,
+            ShellState::Running | ShellState::Prompt { .. } => Busy,
+            ShellState::Unknown => NoIntegration,
+        }
+    }
+
+    /// Envía un comando al shell. `run` = pulsar Intro; si no, solo se deja escrito en el prompt.
+    /// Sustituye lo que hubiera en la línea (⌃U); varias líneas van como pegado entre corchetes.
+    pub fn send_command(&mut self, text: &str, run: bool, cx: &mut Context<Self>) {
+        if !run && self.editor_active() {
+            // El editor propio es quien tiene la línea: el texto va allí (y se puede seguir editando).
+            self.ed.editor.set_text(text);
+            self.editor_changed(cx);
+            return;
+        }
+        let bracketed = self.session.term().lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let mut bytes = vec![0x15];
+        if bracketed && text.contains('\n') {
+            bytes.extend_from_slice(b"\x1b[200~");
+            bytes.extend_from_slice(text.as_bytes());
+            bytes.extend_from_slice(b"\x1b[201~");
+        } else {
+            bytes.extend_from_slice(text.replace('\n', "\r").as_bytes());
+        }
+        if run {
+            bytes.push(b'\r');
+        }
+        self.write_input(&bytes, cx);
+    }
+
+    /// ⌃C al comando en curso (cancelar «Run all»).
+    pub fn interrupt(&mut self, cx: &mut Context<Self>) {
+        self.write_input(&[0x03], cx);
     }
 
     /// Guarda el comando recién terminado en el historial (índice en memoria + hilo de SQLite).
@@ -177,6 +228,13 @@ impl TerminalView {
     pub(super) fn block_share(&mut self, _: &BlockShare, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = self.target_block() {
             cx.write_to_clipboard(ClipboardItem::new_string(blocks::markdown(&b.command, &self.output_of(&b))));
+        }
+    }
+
+    pub(super) fn block_save_to_wiki(&mut self, _: &BlockSaveToWiki, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.target_block() {
+            let output = self.output_of(&b);
+            cx.emit(TerminalEvent::SaveBlock { command: b.command, output });
         }
     }
 

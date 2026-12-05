@@ -187,7 +187,7 @@ Con la integración activa y el shell esperando en el prompt (estado entre `133;
 
 - **Global:** `~/.config/ballesterm/wiki/` (configurable, p. ej. un repo git o un vault de Obsidian).
 - **Proyecto:** carpeta `.ballesterm/wiki/` encontrada subiendo desde el cwd del panel activo hasta la raíz git o `$HOME`. El árbol cambia al cambiar de panel o de cwd.
-- **Árbol en la barra izquierda:** dos raíces, `Project · <nombre>` (si existe) y `Global`. Muestra carpetas y ficheros `.md` en orden alfabético; las carpetas se pliegan.
+- **Árbol en la barra izquierda:** una vista de la barra, con dos pestañas de cabecera (Tabs | Wiki) que alternan entre la lista de pestañas y el árbol. Dos raíces, `Project · <nombre>` (si existe) y `Global`. Muestra carpetas y ficheros `.md` en orden alfabético; las carpetas se pliegan.
 - **Operaciones:** crear nota o carpeta, renombrar, mover arrastrando, borrar (a la Papelera de macOS) y revelar en Finder. Menú contextual y atajos.
 - **Recarga en caliente:** los cambios externos (desde otro editor o git) se reflejan al momento gracias a la vigilancia de ficheros.
 
@@ -354,7 +354,9 @@ Son configurables en `config.toml` (`[keybindings]`, con los ids de acción de �
 | Agentes / Puertos | `⇧⌘A` / `⇧⌘L` |
 | Enfocar el árbol de la wiki | `⌘⇧E` |
 | Buscar nota / texto en la wiki | `⌘P` / `⌘⇧F` |
-| Nueva nota | `⌘⌥N` |
+| Guardar el bloque seleccionado como nota | `⌘⌥W` |
+| Editar / leer la nota; ejecutar el bloque bajo el cursor | `⌘E` / `⌘⏎` |
+| Nueva nota / carpeta en la wiki | `⌘⌥N` / `⌘⌥⇧N` |
 | Editar / leer nota | `⌘E` |
 | Ejecutar el bloque de nota bajo el cursor | `⌘⏎` |
 | Paleta de comandos | `⌘K` |
@@ -779,6 +781,7 @@ probe_timeout_ms = 200
 global_dir = "~/.config/ballesterm/wiki"
 project_dir = ".ballesterm/wiki"
 open_in = "split_right"        # split_right | split_down | replace
+autosave_ms = 500              # espera tras dejar de escribir antes de guardar la nota
 
 [editor]
 open_command = ""              # vacío = $EDITOR o app por defecto; p. ej. "code -g {path}:{line}"

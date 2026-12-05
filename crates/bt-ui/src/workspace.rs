@@ -18,20 +18,26 @@ use bt_config::NewTabCwd;
 
 use crate::pane_tree::{Axis, Dir, Node, PaneId, PaneTree, RESIZE_STEP};
 use crate::session;
+use crate::note::NoteView;
 use crate::settings::{self, FontAdjust, Settings};
 use crate::terminal::{Prewarmed, TerminalEvent, TerminalView};
 use crate::widgets::input::{InputEvent, TextInput};
 
 mod activity_view;
 mod agents_view;
+mod notes;
+mod quick;
+mod run;
+mod wiki_view;
 use agents_view::RightPanel;
+use wiki_view::{LeftView, WikiState};
 pub use agents_view::install_cli;
 
 actions!(app, [Quit, About, NewWindow, InstallCli]);
 actions!(
     workspace,
     [
-        ToggleAgents, TogglePorts, ToggleActivity, JumpWaiting, AgentsInstall, AgentsUninstall, ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
+        ToggleAgents, TogglePorts, ToggleWiki, WikiNewNote, WikiNewFolder, WikiOpen, WikiSearch, ToggleActivity, JumpWaiting, AgentsInstall, AgentsUninstall, ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
         MoveTabDown, SplitRight, SplitDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPaneDown, ResizePaneLeft, ResizePaneRight,
         ResizePaneUp, ResizePaneDown, ZoomPane, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, GotoTab9
     ]
@@ -52,19 +58,42 @@ struct Pane {
     _subs: Vec<Subscription>,
 }
 
+/// Panel de Nota (§3.7): una vista de lectura/edición de una nota markdown.
+struct NotePane {
+    view: Entity<NoteView>,
+    _subs: Vec<Subscription>,
+}
+
 struct Tab {
     id: u64,
     /// Nombre puesto por el usuario (sustituye al automático).
     name: Option<SharedString>,
     tree: PaneTree,
+    /// Paneles de terminal. Una pestaña siempre tiene al menos uno.
     panes: HashMap<PaneId, Pane>,
+    /// Paneles de nota (hojas del mismo árbol que los de terminal).
+    notes: HashMap<PaneId, NotePane>,
+    /// Panel con el foco (terminal o nota).
     active_pane: PaneId,
+    /// Último terminal enfocado: destino de los comandos de las notas y fuente del cwd (§3.7).
+    last_terminal: PaneId,
+    /// Última nota enfocada: donde se abre la siguiente nota que se pulsa en el árbol.
+    last_note: Option<PaneId>,
     zoomed: Option<PaneId>,
 }
 
 impl Tab {
+    /// Terminal de referencia: el activo o, si el foco está en una nota, el último enfocado.
     fn terminal(&self) -> &Entity<TerminalView> {
-        &self.panes[&self.active_pane].terminal
+        &self.panes[&self.last_terminal].terminal
+    }
+
+    /// Foco del panel activo (terminal o nota).
+    fn active_focus(&self, cx: &App) -> FocusHandle {
+        match self.notes.get(&self.active_pane) {
+            Some(n) => n.view.focus_handle(cx),
+            None => self.terminal().focus_handle(cx),
+        }
     }
 
     fn any_running(&self, cx: &App) -> bool {
@@ -122,6 +151,9 @@ pub struct Workspace {
     /// masiva) se pospone para no quitarle CPU.
     spare_frames: u64,
     sidebar: bool,
+    /// Vista de la barra izquierda (pestañas o wiki) y su estado.
+    left: LeftView,
+    wiki: WikiState,
     /// Sección visible de la barra derecha y su estado (Agentes: fila elegida y foco).
     right: Option<RightPanel>,
     agents: Option<Entity<crate::agents::AgentsModel>>,
@@ -131,6 +163,10 @@ pub struct Workspace {
     activity: Option<activity_view::Activity>,
     ports_more: bool,
     toasts: crate::toasts::Stack,
+    /// «Run all» en curso por panel de nota.
+    runs: HashMap<PaneId, run::RunSession>,
+    quick: Option<quick::Quick>,
+    save_dlg: Option<quick::SaveDlg>,
     toast_seen: u64,
     _subs: Vec<Subscription>,
 }
@@ -259,6 +295,8 @@ impl Workspace {
             spare_hits: 0,
             spare_frames: 0,
             sidebar: true,
+            left: LeftView::Tabs,
+            wiki: WikiState::new(cx),
             right: None,
             agents: crate::agents::model(cx),
             agents_focus: cx.focus_handle(),
@@ -267,6 +305,9 @@ impl Workspace {
             activity: None,
             ports_more: false,
             toasts: Default::default(),
+            runs: HashMap::new(),
+            quick: None,
+            save_dlg: None,
             toast_seen: 0,
             _subs: Vec::new(),
         };
@@ -312,18 +353,29 @@ impl Workspace {
             return false;
         }
         self.activate(st.active_tab.min(self.tabs.len() - 1), window, cx);
+        if st.left_wiki {
+            self.left = LeftView::Wiki;
+            self.wiki.loaded = true;
+            self.wiki_sync_roots(cx);
+        }
         true
     }
 
     fn restore_tab(&mut self, st: &TabState, window: &mut Window, cx: &mut Context<Self>) -> std::io::Result<()> {
-        let (mut panes, mut next_split) = (HashMap::new(), 0);
-        let root = self.build_node(&st.root, &mut next_split, &mut panes, window, cx)?;
+        let (mut panes, mut notes, mut next_split) = (HashMap::new(), HashMap::new(), 0);
+        let root = self.build_node(&st.root, &mut next_split, &mut panes, &mut notes, window, cx)?;
         let tree = PaneTree::from_parts(root, next_split);
         let active_pane = tree.leaves().get(st.active_pane).copied().unwrap_or_else(|| tree.leaves()[0]);
+        // La sesión se valida (≥ 1 terminal por pestaña), pero un fallo al lanzar un shell puede dejar solo notas.
+        let first_terminal = if panes.contains_key(&active_pane) { Some(active_pane) } else { tree.leaves().into_iter().find(|l| panes.contains_key(l)) };
+        let Some(last_terminal) = first_terminal else {
+            return Err(std::io::Error::other("pestaña sin terminales"));
+        };
+        let last_note = notes.contains_key(&active_pane).then_some(active_pane).or_else(|| tree.leaves().into_iter().find(|l| notes.contains_key(l)));
         let id = self.next_id;
         self.next_id += 1;
         let name = st.name.clone().map(SharedString::from);
-        self.tabs.push(Tab { id, name, tree, panes, active_pane, zoomed: None });
+        self.tabs.push(Tab { id, name, tree, panes, notes, active_pane, last_terminal, last_note, zoomed: None });
         Ok(())
     }
 
@@ -332,10 +384,16 @@ impl Workspace {
         st: &NodeState,
         next_split: &mut u64,
         panes: &mut HashMap<PaneId, Pane>,
+        notes: &mut HashMap<PaneId, NotePane>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<Node> {
         match st {
+            NodeState::Note { path } => {
+                let (id, pane) = self.spawn_note_pane(std::path::PathBuf::from(path), window, cx);
+                notes.insert(id, pane);
+                Ok(Node::Leaf(id))
+            }
             NodeState::Leaf { cwd } => {
                 let mut spawn = self.spawn.clone();
                 // Un directorio que ya no existe no debe impedir abrir el panel.
@@ -345,8 +403,8 @@ impl Workspace {
                 Ok(Node::Leaf(id))
             }
             NodeState::Split { axis, ratio, a, b } => {
-                let a = self.build_node(a, next_split, panes, window, cx)?;
-                let b = self.build_node(b, next_split, panes, window, cx)?;
+                let a = self.build_node(a, next_split, panes, notes, window, cx)?;
+                let b = self.build_node(b, next_split, panes, notes, window, cx)?;
                 let id = *next_split;
                 *next_split += 1;
                 let axis = if *axis == SplitAxis::Horizontal { Axis::Horizontal } else { Axis::Vertical };
@@ -357,7 +415,10 @@ impl Workspace {
 
     fn node_state(node: &Node, tab: &Tab, cx: &App) -> NodeState {
         match node {
-            Node::Leaf(id) => NodeState::Leaf { cwd: tab.panes[id].terminal.read(cx).cwd_path().map(|p| p.to_string_lossy().into_owned()) },
+            Node::Leaf(id) => match tab.notes.get(id) {
+                Some(n) => NodeState::Note { path: n.view.read(cx).path().to_string_lossy().into_owned() },
+                None => NodeState::Leaf { cwd: tab.panes[id].terminal.read(cx).cwd_path().map(|p| p.to_string_lossy().into_owned()) },
+            },
             Node::Split { axis, ratio, a, b, .. } => NodeState::Split {
                 axis: if *axis == Axis::Horizontal { SplitAxis::Horizontal } else { SplitAxis::Vertical },
                 ratio: *ratio,
@@ -378,7 +439,7 @@ impl Workspace {
                 root: Self::node_state(&t.tree.root, t, cx),
             })
             .collect();
-        WindowState { bounds: self.bounds, active_tab: self.active, tabs }
+        WindowState { bounds: self.bounds, active_tab: self.active, tabs, left_wiki: self.left == LeftView::Wiki }
     }
 
     /// Publica el estado de la ventana en el almacén de sesión (guardado agrupado, en segundo plano).
@@ -481,6 +542,59 @@ impl Workspace {
         self.spare_hits
     }
 
+    /// Vista de la barra izquierda: `tabs` o `wiki` (bench y pruebas).
+    pub fn left_view(&self) -> &'static str {
+        if self.left == LeftView::Wiki { "wiki" } else { "tabs" }
+    }
+
+    /// Filas del árbol de la wiki (raíces incluidas; bench y pruebas).
+    pub fn wiki_item_count(&self) -> usize {
+        self.wiki_item_count_impl()
+    }
+
+    /// Abre una nota en la pestaña activa (bench y pruebas).
+    pub fn open_note(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_note_path(path, false, window, cx);
+    }
+
+    /// Bloques de cada nota abierta en la pestaña activa (bench y pruebas).
+    pub fn note_block_counts(&self, cx: &App) -> Vec<usize> {
+        self.tabs.get(self.active).map(|t| t.notes.values().map(|n| n.view.read(cx).block_count()).collect()).unwrap_or_default()
+    }
+
+    /// «Run all» en la primera nota de la pestaña activa (bench y pruebas).
+    pub fn bench_run_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.tabs.get(self.active).and_then(|t| t.notes.values().next()).map(|n| n.view.clone()) {
+            view.update(cx, |v, cx| v.run_all(window, cx));
+        }
+    }
+
+    /// Estado del «Run all» de la primera nota: `None` si no hay, o el aviso actual (bench y pruebas).
+    pub fn bench_run_prompt(&self, cx: &App) -> Option<crate::note::RunPrompt> {
+        self.tabs.get(self.active).and_then(|t| t.notes.values().next()).and_then(|n| n.view.read(cx).run_prompt())
+    }
+
+    /// Edita la primera nota de la pestaña activa: entra en edición y teclea `text` (bench y pruebas).
+    pub fn bench_edit_note(&mut self, text: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.tabs.get(self.active).and_then(|t| t.notes.values().next()).map(|n| n.view.clone()) else { return };
+        view.update(cx, |v, cx| match text {
+            Some(t) => {
+                v.set_editing(true, window, cx);
+                v.type_text(t, cx);
+            }
+            None => v.set_editing(false, window, cx),
+        });
+    }
+
+    /// Cambia la barra izquierda a la wiki o a las pestañas (bench y pruebas).
+    pub fn set_left_wiki(&mut self, wiki: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if wiki {
+            self.show_wiki(window, cx);
+        } else {
+            self.show_tabs(window, cx);
+        }
+    }
+
     /// Sección visible de la barra derecha (`agents`, `ports`) o `None` (bench y pruebas).
     pub fn right_panel(&self) -> Option<&'static str> {
         self.right.map(|p| match p {
@@ -513,9 +627,14 @@ impl Workspace {
                 cx.defer_in(window, move |ws, window, cx| ws.remove_pane(pane_id, window, cx));
                 return;
             }
+            if let TerminalEvent::SaveBlock { command, output } = ev {
+                ws.open_save_dialog(command.clone(), output.clone(), window, cx);
+                return;
+            }
             if let TerminalEvent::TitleChanged = ev {
                 ws.sync_window_title(pane_id, window, cx);
                 ws.save_state(cx);
+                ws.wiki_sync_roots(cx);
                 if ws.spare.as_ref().is_some_and(|p| p.cwd() != ws.next_cwd(cx).as_deref()) {
                     ws.schedule_prewarm(cx);
                 }
@@ -526,6 +645,8 @@ impl Workspace {
         let focus = cx.on_focus_in(&terminal.focus_handle(cx), window, move |ws, _, cx| {
             if let Some(tab) = ws.tabs.iter_mut().find(|t| t.panes.contains_key(&pane_id)) {
                 tab.active_pane = pane_id;
+                tab.last_terminal = pane_id;
+                ws.wiki_sync_roots(cx);
                 cx.notify();
             }
         });
@@ -536,7 +657,7 @@ impl Workspace {
         let (pane_id, pane) = self.spawn_pane(spawn, window, cx)?;
         let id = self.next_id;
         self.next_id += 1;
-        let tab = Tab { id, name: None, tree: PaneTree::new(pane_id), panes: HashMap::from([(pane_id, pane)]), active_pane: pane_id, zoomed: None };
+        let tab = Tab { id, name: None, tree: PaneTree::new(pane_id), panes: HashMap::from([(pane_id, pane)]), notes: HashMap::new(), active_pane: pane_id, last_terminal: pane_id, last_note: None, zoomed: None };
         // La pestaña nueva se coloca justo después de la activa.
         let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
         self.tabs.insert(at, tab);
@@ -571,8 +692,9 @@ impl Workspace {
         self.active = ix;
         self.renaming = None;
         self.menu = None;
-        window.focus(&tab.terminal().focus_handle(cx));
+        window.focus(&tab.active_focus(cx));
         let id = tab.active_pane;
+        self.wiki_sync_roots(cx);
         self.sync_window_title(id, window, cx);
         self.save_state(cx);
         if self.spare.as_ref().is_some_and(|p| p.cwd() != self.next_cwd(cx).as_deref()) {
@@ -708,6 +830,7 @@ impl Workspace {
         }
         tab.panes.insert(new_id, pane);
         tab.active_pane = new_id;
+        tab.last_terminal = new_id;
         tab.zoomed = None;
         window.focus(&tab.terminal().focus_handle(cx));
         self.save_state(cx);
@@ -717,10 +840,15 @@ impl Workspace {
     /// Cierra el panel activo; si era el único, cierra la pestaña.
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else { return };
-        if tab.tree.len() <= 1 {
+        let (tab_id, pane_id) = (tab.id, tab.active_pane);
+        // Una nota se cierra sin más (la pestaña siempre conserva su terminal).
+        if tab.notes.contains_key(&pane_id) {
+            return self.remove_pane(pane_id, window, cx);
+        }
+        // El último terminal de la pestaña cierra la pestaña (las notas se van con ella).
+        if tab.panes.len() <= 1 {
             return self.close_tab(self.active, false, window, cx);
         }
-        let (tab_id, pane_id) = (tab.id, tab.active_pane);
         let running = tab.terminal().read(cx).has_running_process();
         self.confirm_then(running, window, cx, move |ws, window, cx| {
             if ws.index_of(tab_id).is_some() {
@@ -731,21 +859,29 @@ impl Workspace {
 
     /// Quita un panel sin confirmar (su proceso ya terminó o el usuario confirmó); si era el único, cierra la pestaña.
     fn remove_pane(&mut self, pane_id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.tabs.iter().position(|t| t.panes.contains_key(&pane_id)) else { return };
+        let Some(ix) = self.tabs.iter().position(|t| t.panes.contains_key(&pane_id) || t.notes.contains_key(&pane_id)) else { return };
         let tab = &mut self.tabs[ix];
-        if tab.tree.len() <= 1 {
+        let is_note = tab.notes.contains_key(&pane_id);
+        if tab.tree.len() <= 1 || (!is_note && tab.panes.len() <= 1) {
             return self.close_tab(ix, true, window, cx);
         }
         let Some(next) = tab.tree.close(pane_id) else { return };
         tab.panes.remove(&pane_id);
+        tab.notes.remove(&pane_id);
         if tab.active_pane == pane_id {
             tab.active_pane = next;
+        }
+        if tab.last_terminal == pane_id {
+            tab.last_terminal = if tab.panes.contains_key(&next) { next } else { tab.tree.leaves().into_iter().find(|l| tab.panes.contains_key(l)).unwrap_or(next) };
+        }
+        if tab.last_note == Some(pane_id) {
+            tab.last_note = tab.tree.leaves().into_iter().find(|l| tab.notes.contains_key(l));
         }
         if tab.zoomed == Some(pane_id) {
             tab.zoomed = None;
         }
         if ix == self.active {
-            window.focus(&self.tabs[ix].terminal().focus_handle(cx));
+            window.focus(&self.tabs[ix].active_focus(cx));
         }
         self.save_state(cx);
         cx.notify();
@@ -765,7 +901,10 @@ impl Workspace {
         if let Some(next) = tab.tree.neighbor(tab.active_pane, dir) {
             tab.active_pane = next;
             tab.zoomed = tab.zoomed.map(|_| next);
-            window.focus(&tab.terminal().focus_handle(cx));
+            if tab.panes.contains_key(&next) {
+                tab.last_terminal = next;
+            }
+            window.focus(&tab.active_focus(cx));
             cx.notify();
         }
     }
@@ -800,7 +939,10 @@ impl Workspace {
             .size_full()
             .relative()
             .overflow_hidden()
-            .child(tab.panes[&id].terminal.clone())
+            .child(match tab.notes.get(&id) {
+                Some(n) => n.view.clone().into_any_element(),
+                None => tab.panes[&id].terminal.clone().into_any_element(),
+            })
             // Atenuación 70 %: velo del color de fondo sobre los paneles sin foco (no captura el ratón).
             .when(inactive, |d| d.child(div().absolute().top_0().left_0().size_full().bg(tint(th.bg, 0.3))))
             .into_any_element()
@@ -866,6 +1008,9 @@ impl Workspace {
             i
         });
         let sub = cx.subscribe_in(&input, window, move |ws, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Changed) {
+                return;
+            }
             if let (InputEvent::Submit(text), Some(ix)) = (ev, ws.index_of(id)) {
                 let text = text.trim();
                 ws.tabs[ix].name = (!text.is_empty()).then(|| SharedString::from(text.to_owned()));
@@ -1004,29 +1149,11 @@ impl Workspace {
             .bg(tint(th.surface, o))
             .border_r_1()
             .border_color(rgb(th.border))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .pt_3()
-                    .pb_1()
-                    .child(div().text_size(px(11.)).text_color(rgb(th.muted)).child(t!("tabs-heading")))
-                    .child(
-                        div()
-                            .id("new-tab")
-                            .px_1()
-                            .rounded_sm()
-                            .text_size(px(14.))
-                            .text_color(rgb(th.muted))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(rgb(th.surface_hover)).text_color(rgb(th.fg)))
-                            .on_click(cx.listener(|ws, _, window, cx| ws.new_tab(window, cx)))
-                            .child("+"),
-                    ),
-            )
-            .child(div().id("tab-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .child(self.left_header(cx))
+            .child(match self.left {
+                LeftView::Tabs => div().id("tab-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element(),
+                LeftView::Wiki => self.wiki_panel(cx),
+            })
     }
 
     fn tab_row(&self, ix: usize, th: &bt_config::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1221,6 +1348,11 @@ impl Render for Workspace {
             }))
             // Una sola pestaña y un panel: cerrar el panel cierra la ventana (y la app).
             .on_action(cx.listener(|ws, _: &ToggleAgents, window, cx| ws.toggle_right(RightPanel::Agents, window, cx)))
+            .on_action(cx.listener(|ws, _: &ToggleWiki, window, cx| ws.toggle_wiki(window, cx)))
+            .on_action(cx.listener(|ws, _: &WikiNewNote, window, cx| ws.wiki_new(false, window, cx)))
+            .on_action(cx.listener(|ws, _: &WikiNewFolder, window, cx| ws.wiki_new(true, window, cx)))
+            .on_action(cx.listener(|ws, _: &WikiOpen, window, cx| ws.open_quick(false, window, cx)))
+            .on_action(cx.listener(|ws, _: &WikiSearch, window, cx| ws.open_quick(true, window, cx)))
             .on_action(cx.listener(|ws, _: &ToggleActivity, _, cx| ws.toggle_activity(cx)))
             .on_action(cx.listener(|ws, _: &TogglePorts, window, cx| ws.toggle_right(RightPanel::Ports, window, cx)))
             .on_action(cx.listener(|ws, _: &JumpWaiting, _, cx| ws.jump_waiting(cx)))
@@ -1274,7 +1406,10 @@ impl Render for Workspace {
                     .children(self.right_bar(cx)),
             )
             .children(self.context_menu(cx))
+            .children(self.wiki_menu(cx))
             .children(self.activity_popover(cx))
+            .children(self.quick_view(cx))
+            .children(self.save_dialog_view(cx))
             .children(self.toast_view(cx))
     }
 }

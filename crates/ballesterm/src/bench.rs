@@ -23,6 +23,7 @@ pub enum Scenario {
     AgentsPanel,
     Ports,
     HelperIdle,
+    Wiki,
 }
 
 pub struct Args {
@@ -52,6 +53,7 @@ impl Args {
             "agents-panel" => Scenario::AgentsPanel,
             "ports" => Scenario::Ports,
             "helper-idle" => Scenario::HelperIdle,
+            "wiki" => Scenario::Wiki,
             other => {
                 eprintln!("escenario desconocido: {other}");
                 std::process::exit(2);
@@ -68,6 +70,11 @@ impl Args {
         })
     }
 
+    /// Carpeta de la wiki global del escenario `wiki` (no toca la wiki real del usuario).
+    pub fn wiki_dir(&self) -> Option<std::path::PathBuf> {
+        (self.scenario == Scenario::Wiki).then(|| std::env::temp_dir().join(format!("ballesterm-bench-wiki-{}", std::process::id())))
+    }
+
     /// Fichero de sesión temporal del escenario `session` (los demás no tocan la sesión).
     pub fn session_path(&self) -> Option<std::path::PathBuf> {
         (self.scenario == Scenario::Session).then(|| std::env::temp_dir().join(format!("ballesterm-bench-session-{}.json", std::process::id())))
@@ -78,7 +85,7 @@ impl Args {
         let (program, args) = match self.scenario {
             Scenario::Latency => ("/bin/cat".to_owned(), vec![]),
             Scenario::Throughput => ("/bin/cat".to_owned(), vec![self.file.clone().expect("--file obligatorio")]),
-            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes | Scenario::Session | Scenario::AgentsPanel | Scenario::Ports | Scenario::HelperIdle => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
+            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes | Scenario::Session | Scenario::AgentsPanel | Scenario::Ports | Scenario::HelperIdle | Scenario::Wiki => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
             // 10 000 líneas en el historial y después espera sin salir.
             Scenario::Scroll => ("/bin/sh".to_owned(), vec!["-c".to_owned(), "seq 1 10000; exec cat".to_owned()]),
         };
@@ -114,6 +121,7 @@ pub fn run(args: Args, reactor: Reactor, window: WindowHandle<Workspace>, cx: &m
             Scenario::AgentsPanel => right_bar("agents", window, cx, &mut out).await,
             Scenario::Ports => right_bar("ports", window, cx, &mut out).await,
             Scenario::HelperIdle => helper_idle(window, cx, &mut out).await,
+            Scenario::Wiki => wiki(&args, window, cx, &mut out).await,
         }
         println!("{}", out.to_json(args.scenario, args.empty_window, args.sessions));
         let _ = cx.update(|cx| cx.quit());
@@ -144,6 +152,7 @@ impl Metrics {
             Scenario::AgentsPanel => "agents-panel",
             Scenario::Ports => "ports",
             Scenario::HelperIdle => "helper-idle",
+            Scenario::Wiki => "wiki",
         };
         let mut j = format!("{{\"scenario\":\"{name}\",\"metrics\":{{");
         for (i, (k, v)) in self.0.iter().enumerate() {
@@ -448,6 +457,184 @@ async fn right_bar(which: &'static str, window: WindowHandle<Workspace>, cx: &mu
     let (footprint, threads) = self_usage();
     out.add("failures", failures as f64);
     out.add("open_ms", open_ms);
+    out.add("idle_frames", (f1 - f0) as f64);
+    out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
+    out.add("threads", threads as f64);
+}
+
+/// Wiki: abre el árbol sobre 200 notas, comprueba que un cambio externo se refleja en < 500 ms
+/// (criterio de la fase 5), que se puede volver a las pestañas y que en reposo no hay frames.
+async fn wiki(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    use bt_ui::workspace::*;
+    let dir = args.wiki_dir().expect("wiki_dir");
+    for f in 0..10 {
+        let d = dir.join(format!("carpeta-{f}"));
+        let _ = std::fs::create_dir_all(&d);
+        for n in 0..20 {
+            let _ = std::fs::write(d.join(format!("nota-{n}.md")), format!("# Nota {n}\n\n```sh\necho {n}\n```\n"));
+        }
+    }
+    let s = wait_first_paint(window, cx).await;
+    sleep(cx, Duration::from_millis(300)).await;
+    let view = |cx: &mut AsyncApp| window.read_with(cx, |ws, _| (ws.left_view(), ws.wiki_item_count())).unwrap_or(("?", 0));
+    let mut failures = 0u32;
+    let t0 = marks::now_ns();
+    let _ = window.update(cx, |_, w, cx| w.dispatch_action(Box::new(ToggleWiki), cx));
+    let mut open_ms = f64::NAN;
+    for _ in 0..400 {
+        let (v, n) = view(cx);
+        // Raíz global + 10 carpetas (plegadas o no; las notas aparecen al desplegar).
+        if v == "wiki" && n >= 11 {
+            open_ms = (marks::now_ns() - t0) as f64 / 1e6;
+            break;
+        }
+        sleep(cx, Duration::from_millis(5)).await;
+    }
+    if open_ms.is_nan() {
+        eprintln!("wiki: el árbol no se abrió ({:?})", view(cx));
+        failures += 1;
+    }
+    sleep(cx, Duration::from_millis(500)).await;
+    // Cambio externo: una carpeta nueva debe aparecer en el árbol en < 500 ms.
+    let before = view(cx).1;
+    let t1 = marks::now_ns();
+    let _ = std::fs::create_dir_all(dir.join("externa"));
+    let mut reflect_ms = f64::NAN;
+    for _ in 0..400 {
+        if view(cx).1 > before {
+            reflect_ms = (marks::now_ns() - t1) as f64 / 1e6;
+            break;
+        }
+        sleep(cx, Duration::from_millis(2)).await;
+    }
+    if reflect_ms.is_nan() || reflect_ms >= 500.0 {
+        eprintln!("wiki: el cambio externo no se reflejó en < 500 ms ({reflect_ms} ms)");
+        failures += 1;
+    }
+    // Panel de Nota: abrir una nota, ver que se pinta y que un cambio externo la recarga en < 500 ms.
+    let note = dir.join("carpeta-0/nota-0.md");
+    let panes_before = window.read_with(cx, |ws, _| ws.pane_count()).unwrap_or(0);
+    let t2 = marks::now_ns();
+    let _ = window.update(cx, |ws, w, cx| ws.open_note(note.clone(), w, cx));
+    let mut note_open_ms = f64::NAN;
+    let mut blocks = 0;
+    for _ in 0..400 {
+        let (panes, counts) = window.read_with(cx, |ws, cx| (ws.pane_count(), ws.note_block_counts(cx))).unwrap_or((0, vec![]));
+        if panes == panes_before + 1 && counts.first().is_some_and(|b| *b > 0) {
+            note_open_ms = (marks::now_ns() - t2) as f64 / 1e6;
+            blocks = counts[0];
+            break;
+        }
+        sleep(cx, Duration::from_millis(5)).await;
+    }
+    if note_open_ms.is_nan() {
+        eprintln!("wiki: la nota no se abrió");
+        failures += 1;
+    }
+    sleep(cx, Duration::from_millis(500)).await;
+    let t3 = marks::now_ns();
+    let _ = std::fs::write(&note, "# Nota 0\n\nUn párrafo nuevo.\n\nOtro más.\n\n```sh\necho {{x}}\n```\n");
+    let mut note_reload_ms = f64::NAN;
+    for _ in 0..400 {
+        if window.read_with(cx, |ws, cx| ws.note_block_counts(cx)).unwrap_or_default().first().is_some_and(|b| *b != blocks) {
+            note_reload_ms = (marks::now_ns() - t3) as f64 / 1e6;
+            break;
+        }
+        sleep(cx, Duration::from_millis(2)).await;
+    }
+    if note_reload_ms.is_nan() || note_reload_ms >= 500.0 {
+        eprintln!("wiki: la nota no se recargó en < 500 ms ({note_reload_ms} ms)");
+        failures += 1;
+    }
+    // Editar: entrar en edición, teclear y comprobar el autoguardado (< autosave + 300 ms) y el render en reposo.
+    let marker = "BENCH-EDIT-MARK";
+    let _ = window.update(cx, |ws, w, cx| ws.bench_edit_note(Some(marker), w, cx));
+    let t4 = marks::now_ns();
+    let mut autosave_ms = f64::NAN;
+    while marks::now_ns() - t4 < 3_000_000_000 {
+        if std::fs::read_to_string(&note).is_ok_and(|c| c.contains(marker)) {
+            autosave_ms = (marks::now_ns() - t4) as f64 / 1e6;
+            break;
+        }
+        sleep(cx, Duration::from_millis(5)).await;
+    }
+    if autosave_ms.is_nan() || autosave_ms > 900.0 {
+        eprintln!("wiki: el autoguardado no llegó a disco a tiempo ({autosave_ms} ms)");
+        failures += 1;
+    }
+    sleep(cx, Duration::from_millis(300)).await;
+    let _ = window.update(cx, |ws, w, cx| ws.bench_edit_note(None, w, cx));
+    // ⌘P y ⌘⇧F sobre el índice (200 notas): abrir el overlay, escribir y obtener resultados.
+    let mut quick_ms = f64::NAN;
+    for (text_mode, query, min) in [(false, "nota", 10usize), (true, "echo", 10usize)] {
+        let t = marks::now_ns();
+        let n = window.update(cx, |ws, w, cx| ws.bench_quick(text_mode, query, w, cx)).unwrap_or(0);
+        let ms = (marks::now_ns() - t) as f64 / 1e6;
+        quick_ms = if quick_ms.is_nan() { ms } else { quick_ms.max(ms) };
+        if n < min {
+            eprintln!("wiki: la búsqueda {query:?} devolvió {n} resultados (mínimo {min})");
+            failures += 1;
+        }
+    }
+    sleep(cx, Duration::from_millis(100)).await;
+    // Run all: un runbook de tres pasos con el segundo fallando debe parar ahí (si la terminal tiene
+    // integración de shell; si no, el aviso «bloqueado» es el comportamiento correcto y no cuenta).
+    let runbook = dir.join("runbook.md");
+    let _ = std::fs::write(&runbook, "# Runbook\n\n```sh\necho uno\n```\n\n```sh\nfalse\n```\n\n```sh\necho tres\n```\n");
+    let _ = window.update(cx, |ws, w, cx| ws.open_note(runbook.clone(), w, cx));
+    sleep(cx, Duration::from_millis(400)).await;
+    let _ = window.update(cx, |ws, w, cx| ws.bench_run_all(w, cx));
+    let t5 = marks::now_ns();
+    let mut run_all_ms = f64::NAN;
+    let mut outcome = String::from("sin respuesta");
+    while marks::now_ns() - t5 < 8_000_000_000 {
+        match window.read_with(cx, |ws, cx| ws.bench_run_prompt(cx)).ok().flatten() {
+            Some(bt_ui::RunPrompt::Stopped { code, .. }) => {
+                outcome = format!("parado con código {code}");
+                if code == 1 {
+                    run_all_ms = (marks::now_ns() - t5) as f64 / 1e6;
+                }
+                break;
+            }
+            Some(bt_ui::RunPrompt::Blocked(why)) => {
+                outcome = format!("bloqueado: {why}");
+                run_all_ms = -1.0;
+                break;
+            }
+            Some(bt_ui::RunPrompt::Finished) => {
+                outcome = "terminó sin parar".into();
+                break;
+            }
+            _ => sleep(cx, Duration::from_millis(10)).await,
+        }
+    }
+    eprintln!("wiki: run all → {outcome}");
+    if run_all_ms.is_nan() {
+        failures += 1;
+    }
+    // Volver a las pestañas y a la wiki.
+    for (wiki, want) in [(false, "tabs"), (true, "wiki")] {
+        let _ = window.update(cx, |ws, w, cx| ws.set_left_wiki(wiki, w, cx));
+        sleep(cx, Duration::from_millis(150)).await;
+        if view(cx).0 != want {
+            eprintln!("wiki: esperaba la vista {want}");
+            failures += 1;
+        }
+    }
+    sleep(cx, Duration::from_secs(1)).await;
+    let f0 = s.frames.load(Ordering::Relaxed);
+    sleep(cx, Duration::from_secs(3)).await;
+    let f1 = s.frames.load(Ordering::Relaxed);
+    let (footprint, threads) = self_usage();
+    let _ = std::fs::remove_dir_all(&dir);
+    out.add("failures", failures as f64);
+    out.add("open_ms", open_ms);
+    out.add("reflect_ms", reflect_ms);
+    out.add("note_open_ms", note_open_ms);
+    out.add("note_reload_ms", note_reload_ms);
+    out.add("autosave_ms", autosave_ms);
+    out.add("run_all_ms", run_all_ms);
+    out.add("quick_ms", quick_ms);
     out.add("idle_frames", (f1 - f0) as f64);
     out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
     out.add("threads", threads as f64);

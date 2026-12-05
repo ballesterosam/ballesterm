@@ -1,59 +1,104 @@
 //! Markdown → bloques simples para renderizar en `bt-ui`.
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use std::ops::Range;
+
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
+    pub strike: bool,
+}
+
+/// Destino de un enlace: ruta o URL de un enlace markdown, o nombre de nota de un `[[wikilink]]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub target: String,
+    pub wiki: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     pub text: String,
     pub style: Style,
+    pub link: Option<Link>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub type Cell = Vec<Span>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
     Heading { level: u8, spans: Vec<Span> },
     Paragraph(Vec<Span>),
-    /// Elemento de lista: profundidad (0 = raíz), marcador (`None` = viñeta) y contenido.
-    ListItem { depth: u8, number: Option<u64>, spans: Vec<Span> },
+    /// Elemento de lista: profundidad (0 = raíz), marcador (`None` = viñeta), estado de tarea
+    /// (`Some(hecha)` si es `- [ ]`/`- [x]`) y contenido.
+    ListItem { depth: u8, number: Option<u64>, task: Option<bool>, spans: Vec<Span> },
+    /// `lang` es la info string completa (`sh confirm title="x"`); ver [`crate::exec::CodeInfo`].
     Code { lang: Option<String>, text: String },
     Quote(Vec<Span>),
+    Table { aligns: Vec<Align>, head: Vec<Cell>, rows: Vec<Vec<Cell>> },
     Rule,
 }
 
+/// Un bloque con su rango de bytes en el texto analizado (para llevar el cursor del editor al bloque).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub block: Block,
+    pub range: Range<usize>,
+}
+
 pub fn parse(src: &str) -> Vec<Block> {
-    let mut out = Vec::new();
+    parse_nodes(src).into_iter().map(|n| n.block).collect()
+}
+
+pub fn parse_nodes(src: &str) -> Vec<Node> {
+    let mut out: Vec<Node> = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
     let mut style = Style::default();
+    let mut link: Option<Link> = None;
     // Pila de listas: siguiente número (None = viñetas).
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut item_number: Option<u64> = None;
+    let mut item_task: Option<bool> = None;
     let mut in_item = false;
     let mut quote_depth = 0u32;
     let mut code: Option<(Option<String>, String)> = None;
+    let mut table: Option<TableState> = None;
+    let mut start = 0usize;
 
-    let flush = |spans: &mut Vec<Span>, out: &mut Vec<Block>, lists: &Vec<Option<u64>>, in_item: bool, number: Option<u64>, quote: bool| {
-        if spans.is_empty() {
-            return;
-        }
-        let spans = std::mem::take(spans);
-        out.push(if in_item {
-            Block::ListItem { depth: lists.len().saturating_sub(1) as u8, number, spans }
-        } else if quote {
-            Block::Quote(spans)
-        } else {
-            Block::Paragraph(spans)
-        });
-    };
+    // Vuelca los spans acumulados como párrafo, elemento de lista o cita.
+    macro_rules! flush {
+        ($end:expr, $quote:expr) => {
+            if !spans.is_empty() {
+                let spans = std::mem::take(&mut spans);
+                let block = if in_item {
+                    Block::ListItem { depth: lists.len().saturating_sub(1) as u8, number: item_number, task: item_task, spans }
+                } else if $quote {
+                    Block::Quote(spans)
+                } else {
+                    Block::Paragraph(spans)
+                };
+                out.push(Node { block, range: start..$end });
+            }
+        };
+    }
 
-    for ev in Parser::new_ext(src, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS) {
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_WIKILINKS;
+    for (ev, range) in Parser::new_ext(src, opts).into_offset_iter() {
         match ev {
-            Event::Start(Tag::Heading { .. }) => spans.clear(),
+            Event::Start(Tag::Heading { .. }) => {
+                start = range.start;
+                spans.clear();
+            }
             Event::End(TagEnd::Heading(level)) => {
                 let level = match level {
                     HeadingLevel::H1 => 1,
@@ -63,29 +108,39 @@ pub fn parse(src: &str) -> Vec<Block> {
                     HeadingLevel::H5 => 5,
                     HeadingLevel::H6 => 6,
                 };
-                out.push(Block::Heading { level, spans: std::mem::take(&mut spans) });
+                out.push(Node { block: Block::Heading { level, spans: std::mem::take(&mut spans) }, range: start..range.end });
             }
-            Event::End(TagEnd::Paragraph) => flush(&mut spans, &mut out, &lists, in_item, item_number, quote_depth > 0),
-            Event::Start(Tag::List(start)) => {
-                flush(&mut spans, &mut out, &lists, in_item, item_number, quote_depth > 0);
-                lists.push(start);
+            Event::Start(Tag::Paragraph) => start = range.start,
+            Event::End(TagEnd::Paragraph) => flush!(range.end, quote_depth > 0),
+            Event::Start(Tag::List(first)) => {
+                flush!(range.start, quote_depth > 0);
+                lists.push(first);
             }
             Event::End(TagEnd::List(_)) => {
                 lists.pop();
                 in_item = !lists.is_empty();
             }
             Event::Start(Tag::Item) => {
-                flush(&mut spans, &mut out, &lists, in_item, item_number, quote_depth > 0);
+                flush!(range.start, quote_depth > 0);
+                start = range.start;
                 in_item = true;
-                item_number = lists.last_mut().and_then(|n| n.as_mut().map(|v| { let c = *v; *v += 1; c }));
+                item_task = None;
+                item_number = lists.last_mut().and_then(|n| {
+                    n.as_mut().map(|v| {
+                        let c = *v;
+                        *v += 1;
+                        c
+                    })
+                });
             }
-            Event::End(TagEnd::Item) => flush(&mut spans, &mut out, &lists, in_item, item_number, quote_depth > 0),
+            Event::End(TagEnd::Item) => flush!(range.end, quote_depth > 0),
             Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
             Event::End(TagEnd::BlockQuote(_)) => {
-                flush(&mut spans, &mut out, &lists, in_item, item_number, true);
+                flush!(range.end, true);
                 quote_depth -= 1;
             }
             Event::Start(Tag::CodeBlock(kind)) => {
+                start = range.start;
                 let lang = match kind {
                     CodeBlockKind::Fenced(l) if !l.is_empty() => Some(l.to_string()),
                     _ => None,
@@ -97,32 +152,87 @@ pub fn parse(src: &str) -> Vec<Block> {
                     if text.ends_with('\n') {
                         text.pop();
                     }
-                    out.push(Block::Code { lang, text });
+                    out.push(Node { block: Block::Code { lang, text }, range: start..range.end });
+                }
+            }
+            Event::Start(Tag::Table(aligns)) => {
+                start = range.start;
+                table = Some(TableState {
+                    aligns: aligns
+                        .iter()
+                        .map(|a| match a {
+                            Alignment::Center => Align::Center,
+                            Alignment::Right => Align::Right,
+                            _ => Align::Left,
+                        })
+                        .collect(),
+                    ..TableState::default()
+                });
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(t) = table.take() {
+                    out.push(Node { block: Block::Table { aligns: t.aligns, head: t.head, rows: t.rows }, range: start..range.end });
+                }
+            }
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                if let Some(t) = &mut table {
+                    t.row.clear();
+                }
+            }
+            Event::End(TagEnd::TableHead) => {
+                if let Some(t) = &mut table {
+                    t.head = std::mem::take(&mut t.row);
+                }
+            }
+            Event::End(TagEnd::TableRow) => {
+                if let Some(t) = &mut table {
+                    let row = std::mem::take(&mut t.row);
+                    t.rows.push(row);
+                }
+            }
+            Event::Start(Tag::TableCell) => spans.clear(),
+            Event::End(TagEnd::TableCell) => {
+                if let Some(t) = &mut table {
+                    t.row.push(std::mem::take(&mut spans));
                 }
             }
             Event::Start(Tag::Strong) => style.bold = true,
             Event::End(TagEnd::Strong) => style.bold = false,
             Event::Start(Tag::Emphasis) => style.italic = true,
             Event::End(TagEnd::Emphasis) => style.italic = false,
+            Event::Start(Tag::Strikethrough) => style.strike = true,
+            Event::End(TagEnd::Strikethrough) => style.strike = false,
+            Event::Start(Tag::Link { link_type, dest_url, .. }) => {
+                link = Some(Link { target: dest_url.to_string(), wiki: matches!(link_type, LinkType::WikiLink { .. }) });
+            }
+            Event::End(TagEnd::Link) => link = None,
             Event::Text(t) => match &mut code {
                 Some((_, buf)) => buf.push_str(&t),
-                None => push(&mut spans, &t, style),
+                None => push(&mut spans, &t, style, link.as_ref()),
             },
-            Event::Code(t) => push(&mut spans, &t, Style { code: true, ..style }),
-            Event::SoftBreak => push(&mut spans, " ", style),
-            Event::HardBreak => push(&mut spans, "\n", style),
-            Event::TaskListMarker(done) => push(&mut spans, if done { "☑ " } else { "☐ " }, style),
-            Event::Rule => out.push(Block::Rule),
+            Event::Code(t) => push(&mut spans, &t, Style { code: true, ..style }, link.as_ref()),
+            Event::SoftBreak => push(&mut spans, " ", style, link.as_ref()),
+            Event::HardBreak => push(&mut spans, "\n", style, link.as_ref()),
+            Event::TaskListMarker(done) => item_task = Some(done),
+            Event::Rule => out.push(Node { block: Block::Rule, range }),
             _ => {}
         }
     }
     out
 }
 
-fn push(spans: &mut Vec<Span>, text: &str, style: Style) {
+#[derive(Default)]
+struct TableState {
+    aligns: Vec<Align>,
+    head: Vec<Cell>,
+    rows: Vec<Vec<Cell>>,
+    row: Vec<Cell>,
+}
+
+fn push(spans: &mut Vec<Span>, text: &str, style: Style, link: Option<&Link>) {
     match spans.last_mut() {
-        Some(last) if last.style == style => last.text.push_str(text),
-        _ => spans.push(Span { text: text.to_owned(), style }),
+        Some(last) if last.style == style && last.link.as_ref() == link => last.text.push_str(text),
+        _ => spans.push(Span { text: text.to_owned(), style, link: link.cloned() }),
     }
 }
 
@@ -131,7 +241,11 @@ mod tests {
     use super::*;
 
     fn plain(t: &str) -> Span {
-        Span { text: t.into(), style: Style::default() }
+        Span { text: t.into(), style: Style::default(), link: None }
+    }
+
+    fn styled(t: &str, style: Style) -> Span {
+        Span { text: t.into(), style, link: None }
     }
 
     #[test]
@@ -143,18 +257,65 @@ mod tests {
             b[1],
             Block::Paragraph(vec![
                 plain("Pasos "),
-                Span { text: "clave".into(), style: Style { bold: true, ..Default::default() } },
+                styled("clave", Style { bold: true, ..Default::default() }),
                 plain(" y "),
-                Span { text: "cmd".into(), style: Style { code: true, ..Default::default() } },
+                styled("cmd", Style { code: true, ..Default::default() }),
                 plain("."),
             ])
         );
-        assert_eq!(b[2], Block::ListItem { depth: 0, number: None, spans: vec![plain("uno")] });
-        assert_eq!(b[3], Block::ListItem { depth: 0, number: None, spans: vec![plain("dos")] });
-        assert_eq!(b[4], Block::ListItem { depth: 1, number: Some(1), spans: vec![plain("a")] });
+        assert_eq!(b[2], Block::ListItem { depth: 0, number: None, task: None, spans: vec![plain("uno")] });
+        assert_eq!(b[3], Block::ListItem { depth: 0, number: None, task: None, spans: vec![plain("dos")] });
+        assert_eq!(b[4], Block::ListItem { depth: 1, number: Some(1), task: None, spans: vec![plain("a")] });
         assert_eq!(b[5], Block::Code { lang: Some("sh".into()), text: "make deploy".into() });
         assert_eq!(b[6], Block::Quote(vec![plain("nota")]));
         assert_eq!(b[7], Block::Rule);
         assert_eq!(b.len(), 8);
+    }
+
+    #[test]
+    fn tareas_estructuradas() {
+        let b = parse("- [ ] pendiente\n- [x] hecha\n- normal\n");
+        assert_eq!(b[0], Block::ListItem { depth: 0, number: None, task: Some(false), spans: vec![plain("pendiente")] });
+        assert_eq!(b[1], Block::ListItem { depth: 0, number: None, task: Some(true), spans: vec![plain("hecha")] });
+        assert_eq!(b[2], Block::ListItem { depth: 0, number: None, task: None, spans: vec![plain("normal")] });
+    }
+
+    #[test]
+    fn enlaces_y_wikilinks() {
+        let b = parse("Ver [guía](../guia.md#x), [[Otra nota]] y [[a/b|etiqueta]] ~~fuera~~.");
+        let Block::Paragraph(s) = &b[0] else { panic!("{b:?}") };
+        let link = |t: &str, target: &str, wiki| Span { text: t.into(), style: Style::default(), link: Some(Link { target: target.into(), wiki }) };
+        assert_eq!(s[0], plain("Ver "));
+        assert_eq!(s[1], link("guía", "../guia.md#x", false));
+        assert_eq!(s[2], plain(", "));
+        assert_eq!(s[3], link("Otra nota", "Otra nota", true));
+        assert_eq!(s[4], plain(" y "));
+        assert_eq!(s[5], link("etiqueta", "a/b", true));
+        assert_eq!(s[7], styled("fuera", Style { strike: true, ..Default::default() }));
+    }
+
+    #[test]
+    fn tablas() {
+        let b = parse("| a | b |\n|:--|--:|\n| 1 | `2` |\n| 3 | 4 |\n\nfin");
+        let Block::Table { aligns, head, rows } = &b[0] else { panic!("{b:?}") };
+        assert_eq!(aligns, &[Align::Left, Align::Right]);
+        assert_eq!(head, &[vec![plain("a")], vec![plain("b")]]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][1], vec![styled("2", Style { code: true, ..Default::default() })]);
+        assert_eq!(rows[1], [vec![plain("3")], vec![plain("4")]]);
+        assert_eq!(b[1], Block::Paragraph(vec![plain("fin")]));
+    }
+
+    #[test]
+    fn rangos_de_origen() {
+        let md = "# T\n\npárrafo\n\n```sh\nls\n```\n";
+        let n = parse_nodes(md);
+        assert_eq!(&md[n[0].range.clone()], "# T\n");
+        assert_eq!(&md[n[1].range.clone()], "párrafo\n");
+        assert_eq!(md[n[2].range.clone()].trim_end(), "```sh\nls\n```");
+        let md = "- uno\n- dos\n";
+        let n = parse_nodes(md);
+        assert_eq!(&md[n[0].range.clone()], "- uno\n");
+        assert_eq!(&md[n[1].range.clone()], "- dos\n");
     }
 }
