@@ -16,6 +16,12 @@ fn binding(id: &str, keys: &str, ctx: Option<&str>) -> Option<KeyBinding> {
     Some(match id {
         "app.quit" => KeyBinding::new(keys, Quit, ctx),
         "sidebar.toggle_left" => KeyBinding::new(keys, ToggleSidebar, ctx),
+        "sidebar.agents" => KeyBinding::new(keys, ToggleAgents, ctx),
+        "app.activity" => KeyBinding::new(keys, ToggleActivity, ctx),
+        "sidebar.ports" => KeyBinding::new(keys, TogglePorts, ctx),
+        "agent.jump_waiting" => KeyBinding::new(keys, JumpWaiting, ctx),
+        "agents.install" => KeyBinding::new(keys, AgentsInstall, ctx),
+        "agents.uninstall" => KeyBinding::new(keys, AgentsUninstall, ctx),
         "window.new" => KeyBinding::new(keys, NewWindow, ctx),
         "tab.new" => KeyBinding::new(keys, NewTab, ctx),
         "tab.close" => KeyBinding::new(keys, CloseTab, ctx),

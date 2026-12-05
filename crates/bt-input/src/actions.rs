@@ -51,6 +51,13 @@ pub const ACTIONS: &[ActionDef] = &[
     a("pane.resize_down", &["cmd-ctrl-down"]),
     a("pane.zoom", &["cmd-shift-enter"]),
     a("sidebar.toggle_left", &["cmd-b"]),
+    a("sidebar.agents", &["cmd-shift-a"]),
+    a("app.activity", &["cmd-shift-m"]),
+    a("sidebar.ports", &["cmd-shift-l"]),
+    a("agent.jump_waiting", &["cmd-shift-j"]),
+    // Sin atajo por defecto: se lanzan desde el panel de Agentes (y la paleta, en la fase 5).
+    a("agents.install", &[]),
+    a("agents.uninstall", &[]),
     a("font.increase", &["cmd-=", "cmd-+"]),
     a("font.decrease", &["cmd--"]),
     a("font.reset", &["cmd-0"]),

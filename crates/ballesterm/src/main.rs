@@ -1,6 +1,8 @@
 //! ballesterm: arranque y wiring de la app GPUI.
 
 mod bench;
+mod cli;
+mod helper;
 mod logs;
 
 #[cfg(feature = "mimalloc")]
@@ -9,7 +11,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use bt_term::Reactor;
 use bt_i18n::t;
-use bt_ui::workspace::{About, NewWindow, Quit, WorkspaceOptions};
+use bt_ui::workspace::{About, InstallCli, NewWindow, Quit, WorkspaceOptions};
 use gpui::{App, Application, Menu, MenuItem, OsAction};
 
 /// Desactiva el menú de acentos de macOS al mantener una tecla (`ApplePressAndHoldEnabled`) para
@@ -45,6 +47,11 @@ fn disable_press_and_hold() {
 }
 
 fn main() {
+    // CLI (`ballesterm open`, `--version`…): se resuelve antes de tocar GPUI o el PTY.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli::try_run(&args) {
+        std::process::exit(code);
+    }
     disable_press_and_hold();
     let bench = bench::Args::parse();
     if bench.is_none() {
@@ -64,6 +71,11 @@ fn main() {
         });
     }
     let reactor = Reactor::start().expect("no se pudo arrancar el reactor PTY");
+    // Auxiliar (hooks de agentes y puertos). El bench no lo lanza: mide solo el núcleo. Debe
+    // vivir hasta que `app.run` termine; al soltarlo se cierra su socket y el auxiliar sale.
+    let (agent_tx, agent_rx) = bt_ui::agents::channel();
+    let helper = if bench.is_none() { helper::start(agent_tx).map(std::sync::Arc::new) } else { None };
+    let _helper_alive = helper.clone();
 
     let app = Application::new();
     // Clic en el Dock sin ventanas: abre una nueva (la app sigue viva al cerrar la última).
@@ -86,12 +98,14 @@ fn main() {
             let session_path = bt_config::session::Session::default_path().filter(|_| config.window.restore_session);
             bt_ui::init(cx, config, bt_config::Config::default_path());
             bt_ui::settings::watch(cx);
+            bt_ui::agents::install(cx, helper.clone(), agent_rx);
             bt_ui::workspace::install(cx, reactor.clone(), session_path);
         }
         cx.on_action(|_: &Quit, cx| bt_ui::workspace::quit(cx));
         cx.on_action(|_: &NewWindow, cx| {
             bt_ui::workspace::open_window(cx, WorkspaceOptions { spawn: Default::default(), empty: false, restore: None });
         });
+        cx.on_action(|_: &InstallCli, cx| bt_ui::workspace::install_cli(cx));
         cx.on_action(|_: &About, cx| {
             let msg = format!("ballesterm {}", env!("CARGO_PKG_VERSION"));
             if let Some(w) = cx.active_window() {
@@ -127,6 +141,8 @@ fn main() {
         } else {
             bt_config::session::Session::default_path().and_then(|p| bt_config::session::Session::load(&p))
         };
+        // `ballesterm open` con la app cerrada: además de lo restaurado, una ventana en esa carpeta.
+        let open_dir = if is_bench { None } else { cli::startup_dir() };
         let window = match (&bench, saved) {
             (None, Some(session)) => {
                 let mut first = None;
@@ -134,11 +150,16 @@ fn main() {
                     let h = bt_ui::workspace::open_window(cx, WorkspaceOptions { spawn: Default::default(), empty: false, restore: Some(w) });
                     first = first.or(h);
                 }
+                if let Some(dir) = open_dir {
+                    bt_ui::workspace::open_in(cx, dir);
+                }
                 first
             }
             _ => {
+                let mut spawn = bench.as_ref().map(|b| b.spawn_options()).unwrap_or_default();
+                spawn.cwd = open_dir.or(spawn.cwd);
                 let opts = WorkspaceOptions {
-                    spawn: bench.as_ref().map(|b| b.spawn_options()).unwrap_or_default(),
+                    spawn,
                     empty: bench.as_ref().is_some_and(|b| b.empty_window),
                     restore: None,
                 };
@@ -158,7 +179,7 @@ fn install_menus(cx: &mut App) {
     cx.set_menus(vec![
         Menu {
             name: "ballesterm".into(),
-            items: vec![MenuItem::action(t!("menu-about"), About), MenuItem::separator(), MenuItem::action(t!("menu-quit"), Quit)],
+            items: vec![MenuItem::action(t!("menu-about"), About), MenuItem::action(t!("menu-install-cli"), InstallCli), MenuItem::separator(), MenuItem::action(t!("menu-quit"), Quit)],
         },
         Menu {
             name: t!("menu-edit").into(),

@@ -64,3 +64,69 @@ find-count = { $current } of { $total }
 find-invalid = Invalid regex
 find-case = Aa
 find-regex = .*
+
+# Barra derecha: Agentes
+agents-heading = Agents
+agents-heading-working = Agents · { $n } working
+agents-heading-waiting = Agents · { $n } waiting
+agents-empty = No agents running
+agents-install-link = Install agent integrations…
+agents-uninstall-link = Remove integrations
+agents-helper-down = Helper restarting…
+agents-state-working = Working
+agents-state-waiting = Waiting for your message
+agents-state-permission = Needs permission
+agents-state-done = Done
+agents-state-error = Error
+agents-state-exited = Exited
+agents-stop = Stop
+agents-go = Go to session
+agents-hint = ↑↓ select · ⏎ go · s stop · esc back
+agents-install-title = Install agent integrations?
+agents-uninstall-title = Remove agent integrations?
+agents-install-detail = ballesterm will edit these files (a backup is kept as *.ballesterm.bak):
+agents-diff-more = … { $n } more lines (full diff in { $path })
+agents-install-yes = Install
+agents-uninstall-yes = Remove
+agents-install-nothing = Nothing to change: integrations are already in place
+agents-install-done = Integrations installed: { $names }
+agents-uninstall-done = Integrations removed: { $names }
+agents-install-skipped = Skipped: { $details }
+agents-install-failed = Could not write { $path }: { $error }
+agents-no-hook = ballesterm-hook not found next to the app
+agents-stop-sent = Interrupt sent to { $name }
+
+# Barra derecha: Puertos
+ports-heading = Ports
+ports-heading-web = Ports · { $n } web servers
+ports-looking = Looking for servers…
+ports-none = No web servers running
+ports-show-other = › { $n } more ports (not web)
+ports-hide-other = ⌄ { $n } more ports (not web)
+ports-stopping = Stopping…
+ports-force = Still running · x to force quit
+ports-stopped = Stopped :{ $port } ({ $name })
+ports-hint = ↑↓ select · ⏎ open · c copy · x stop · g go · o other · esc back
+
+# Notificaciones del sistema
+notify-waiting = { $agent } is waiting for you
+notify-permission = { $agent } needs your permission
+notify-done = { $agent } has finished
+
+# Actividad
+activity-heading = Activity (last 5 min)
+activity-main = ballesterm
+activity-helper = Helper
+activity-tabs = Tabs
+activity-tab = { $mem } · { $ptys } PTY · { $children } child
+activity-na = —
+activity-copy = Copy diagnostics
+activity-copied = Diagnostics copied
+
+# Herramientas de línea de órdenes
+menu-install-cli = Install command line tools…
+cli-done = Installed { $names } in { $dir }
+cli-path = Add { $dir } to your PATH
+cli-skipped = Skipped: { $why }
+cli-failed = Could not link { $name }: { $error }
+cli-none = Command line tools not found next to the app

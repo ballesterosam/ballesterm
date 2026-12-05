@@ -1,0 +1,15 @@
+[package]
+name = "ballesterm-hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ballesterm-hook"
+path = "src/main.rs"
+
+[dependencies]
+bt-ipc.workspace = true
+libc.workspace = true
+serde_json.workspace = true

@@ -23,6 +23,8 @@ pub struct Config {
     pub shell: Shell,
     pub input: Input,
     pub history: History,
+    pub agents: Agents,
+    pub ports: Ports,
     /// `"accion.id" = "cmd-shift-a"`; vacío = atajos por defecto.
     pub keybindings: BTreeMap<String, String>,
 }
@@ -37,8 +39,56 @@ impl Default for Config {
             shell: Shell::default(),
             input: Input::default(),
             history: History::default(),
+            agents: Agents::default(),
+            ports: Ports::default(),
             keybindings: BTreeMap::new(),
         }
+    }
+}
+
+/// `[agents]` (§3.5, §6.13).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Agents {
+    /// Notificación del sistema cuando un agente espera (o necesita permiso) y la ventana no tiene el foco.
+    pub notify_waiting: bool,
+    /// Notificación del sistema cuando un agente termina y la ventana no tiene el foco.
+    pub notify_done: bool,
+    /// Insignia del Dock con el número de agentes esperando.
+    pub dock_badge: bool,
+    /// Adaptadores activos (`claude`, `codex`, `opencode`, `grok`, `antigravity`, `generic`).
+    pub enabled: Vec<String>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            notify_waiting: true,
+            notify_done: true,
+            dock_badge: true,
+            enabled: ["claude", "codex", "opencode", "grok", "antigravity", "generic"].map(String::from).to_vec(),
+        }
+    }
+}
+
+/// `[ports]` (§3.6, §6.10).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Ports {
+    pub scan_interval_ms: u32,
+    pub probe_timeout_ms: u32,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Self { scan_interval_ms: 2000, probe_timeout_ms: 200 }
+    }
+}
+
+impl Ports {
+    /// Valores usables: un escaneo más rápido que 500 ms o una sonda de más de 2 s no tienen sentido.
+    pub fn sanitized(&self) -> Ports {
+        Ports { scan_interval_ms: self.scan_interval_ms.clamp(500, 60_000), probe_timeout_ms: self.probe_timeout_ms.clamp(20, 2000) }
     }
 }
 
@@ -347,6 +397,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.terminal.scrollback_lines, 100);
+    }
+
+    #[test]
+    fn agents_and_ports_sections() {
+        let d = Config::default();
+        assert!(d.agents.notify_waiting && d.agents.dock_badge);
+        assert!(d.agents.enabled.iter().any(|a| a == "antigravity"));
+        assert_eq!((d.ports.scan_interval_ms, d.ports.probe_timeout_ms), (2000, 200));
+        let c = Config::parse(
+            r#"
+            [agents]
+            notify_done = false
+            enabled = ["claude"]
+            [ports]
+            scan_interval_ms = 1
+            probe_timeout_ms = 99999
+            "#,
+        )
+        .unwrap();
+        assert!(!c.agents.notify_done && c.agents.notify_waiting);
+        assert_eq!(c.agents.enabled, ["claude"]);
+        let p = c.ports.sanitized();
+        assert_eq!((p.scan_interval_ms, p.probe_timeout_ms), (500, 2000));
     }
 
     #[test]

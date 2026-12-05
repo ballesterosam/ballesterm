@@ -411,6 +411,13 @@ impl TermSession {
         (term.grid().total_scrolled(), term.history_size())
     }
 
+    /// Memoria estimada de la rejilla y el historial (celdas × tamaño de celda), en bytes.
+    pub fn grid_bytes(&self) -> u64 {
+        let term = self.shared.term.lock();
+        let g = term.grid();
+        (g.total_lines() as u64) * (g.columns() as u64) * std::mem::size_of::<alacritty_terminal::term::cell::Cell>() as u64
+    }
+
     /// `TIOCSWINSZ` con el último tamaño de `resize_term`.
     pub fn notify_resize(&self) {
         let ws = self.size.load();

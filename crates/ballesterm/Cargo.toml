@@ -15,8 +15,13 @@ bt-term.workspace = true
 bt-shell.workspace = true
 bt-config.workspace = true
 bt-i18n.workspace = true
+bt-ipc.workspace = true
+bt-platform.workspace = true
 libc.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 mimalloc = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

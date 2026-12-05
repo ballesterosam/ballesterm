@@ -5,6 +5,7 @@ default:
 
 # Arranca la app (release)
 run:
+    cargo build --release -p ballesterm-helper -p ballesterm-hook
     cargo run --release -p ballesterm
 
 test:
@@ -16,7 +17,7 @@ bundle:
 
 # Mide la configuración por defecto (native + asignador del sistema) y falla si hay regresión > 5 %
 bench label="native-system" runs="5":
-    cargo build --release -p ballesterm
+    cargo build --release -p ballesterm -p ballesterm-helper -p ballesterm-hook
     cargo run --release -q -p ballesterm-bench -- run --label {{label}} --runs {{runs}}
     cargo run --release -q -p ballesterm-bench -- check --label {{label}}
 

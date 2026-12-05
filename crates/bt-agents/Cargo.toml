@@ -1,0 +1,12 @@
+[package]
+name = "bt-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bt-ipc.workspace = true
+# `preserve_order`: al editar el settings.json del usuario no se reordenan sus claves.
+serde_json = { workspace = true, features = ["preserve_order"] }
+similar = "2"

@@ -36,6 +36,9 @@ bt-wiki = { path = "crates/bt-wiki" }
 bt-ui = { path = "crates/bt-ui" }
 bt-config = { path = "crates/bt-config" }
 bt-i18n = { path = "crates/bt-i18n" }
+bt-ipc = { path = "crates/bt-ipc" }
+bt-agents = { path = "crates/bt-agents" }
+bt-platform = { path = "crates/bt-platform" }
 
 [profile.release]
 opt-level = 3

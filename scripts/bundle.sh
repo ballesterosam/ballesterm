@@ -7,13 +7,18 @@ OUT="${1:-target/bundle}"
 APP="$OUT/ballesterm.app"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 
-cargo build --release -p ballesterm
+cargo build --release -p ballesterm -p ballesterm-helper -p ballesterm-hook
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/ballesterm "$APP/Contents/MacOS/ballesterm"
 # Sin información de depuración en el bundle (§5.1); el binario de target/ la conserva para perfilar.
 strip -S "$APP/Contents/MacOS/ballesterm"
+# Auxiliar (§6.1) y hook de los agentes (§6.9): viven junto al ejecutable principal.
+for bin in ballesterm-helper ballesterm-hook; do
+  cp "target/release/$bin" "$APP/Contents/MacOS/$bin"
+  strip -S "$APP/Contents/MacOS/$bin"
+done
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -501,12 +501,15 @@ version = "0.0.1"
 dependencies = [
  "bt-config",
  "bt-i18n",
+ "bt-ipc",
+ "bt-platform",
  "bt-shell",
  "bt-term",
  "bt-ui",
  "gpui",
  "libc",
  "mimalloc",
+ "serde_json",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -517,6 +520,26 @@ name = "ballesterm-bench"
 version = "0.0.1"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "ballesterm-helper"
+version = "0.0.1"
+dependencies = [
+ "bt-agents",
+ "bt-ipc",
+ "bt-platform",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "ballesterm-hook"
+version = "0.0.1"
+dependencies = [
+ "bt-ipc",
+ "libc",
+ "serde_json",
 ]
 
 [[package]]
@@ -714,6 +737,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-agents"
+version = "0.0.1"
+dependencies = [
+ "bt-ipc",
+ "serde_json",
+ "similar",
+]
+
+[[package]]
 name = "bt-complete"
 version = "0.0.1"
 dependencies = [
@@ -761,6 +793,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-ipc"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bt-platform"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "bt-shell"
 version = "0.0.1"
 
@@ -781,16 +832,20 @@ dependencies = [
 name = "bt-ui"
 version = "0.0.1"
 dependencies = [
+ "bt-agents",
  "bt-complete",
  "bt-config",
  "bt-history",
  "bt-i18n",
  "bt-input",
+ "bt-ipc",
+ "bt-platform",
  "bt-shell",
  "bt-term",
  "bt-wiki",
  "futures",
  "gpui",
+ "libc",
  "nucleo-matcher",
  "regex",
  "tracing",

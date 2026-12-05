@@ -22,18 +22,22 @@ use crate::settings::{self, FontAdjust, Settings};
 use crate::terminal::{Prewarmed, TerminalEvent, TerminalView};
 use crate::widgets::input::{InputEvent, TextInput};
 
-actions!(app, [Quit, About, NewWindow]);
+mod activity_view;
+mod agents_view;
+use agents_view::RightPanel;
+pub use agents_view::install_cli;
+
+actions!(app, [Quit, About, NewWindow, InstallCli]);
 actions!(
     workspace,
     [
-        ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
+        ToggleAgents, TogglePorts, ToggleActivity, JumpWaiting, AgentsInstall, AgentsUninstall, ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
         MoveTabDown, SplitRight, SplitDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPaneDown, ResizePaneLeft, ResizePaneRight,
         ResizePaneUp, ResizePaneDown, ZoomPane, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, GotoTab9
     ]
 );
 
 pub const TITLEBAR_HEIGHT: f32 = 28.;
-const TOAST_TIME: Duration = Duration::from_secs(6);
 
 pub struct WorkspaceOptions {
     pub spawn: SpawnOptions,
@@ -118,9 +122,16 @@ pub struct Workspace {
     /// masiva) se pospone para no quitarle CPU.
     spare_frames: u64,
     sidebar: bool,
-    toast: Option<SharedString>,
+    /// Sección visible de la barra derecha y su estado (Agentes: fila elegida y foco).
+    right: Option<RightPanel>,
+    agents: Option<Entity<crate::agents::AgentsModel>>,
+    agents_focus: FocusHandle,
+    agent_sel: usize,
+    port_sel: usize,
+    activity: Option<activity_view::Activity>,
+    ports_more: bool,
+    toasts: crate::toasts::Stack,
     toast_seen: u64,
-    toast_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -141,6 +152,14 @@ pub fn install(cx: &mut App, reactor: Reactor, session_path: Option<std::path::P
 }
 
 /// Abre una ventana de ballesterm (vacía, con una pestaña nueva o restaurando un estado guardado).
+/// Abre una ventana nueva con el shell en `dir` y trae la app al frente (`ballesterm open`).
+pub fn open_in(cx: &mut App, dir: std::path::PathBuf) {
+    let mut spawn = SpawnOptions::default();
+    spawn.cwd = Some(dir);
+    open_window(cx, WorkspaceOptions { spawn, empty: false, restore: None });
+    cx.activate(true);
+}
+
 pub fn open_window(cx: &mut App, opts: WorkspaceOptions) -> Option<gpui::WindowHandle<Workspace>> {
     let reactor = cx.try_global::<AppReactor>()?.0.clone();
     let bounds = match opts.restore.as_ref().and_then(|r| r.bounds) {
@@ -240,14 +259,21 @@ impl Workspace {
             spare_hits: 0,
             spare_frames: 0,
             sidebar: true,
-            toast: None,
+            right: None,
+            agents: crate::agents::model(cx),
+            agents_focus: cx.focus_handle(),
+            agent_sel: 0,
+            port_sel: 0,
+            activity: None,
+            ports_more: false,
+            toasts: Default::default(),
             toast_seen: 0,
-            toast_task: None,
             _subs: Vec::new(),
         };
         window_background(window, Settings::get(cx));
         ws._subs.push(cx.observe_global_in::<Settings>(window, Self::settings_changed));
         ws._subs.push(window.observe_window_appearance(|_, cx| settings::system_appearance_changed(cx)));
+        ws.init_agents(cx);
         // Un aviso de arranque (p. ej. un atajo inválido) se muestra igual que los de recarga.
         ws.show_toast_if_new(cx);
         if opts.empty {
@@ -261,7 +287,10 @@ impl Workspace {
         // Cerrar la ventana a mano (botón rojo) la quita de la sesión; ⌘Q no pasa por aquí.
         let (weak, key) = (cx.weak_entity(), ws.key);
         window.on_window_should_close(cx, move |_, cx| {
-            let _ = weak.update(cx, |_, cx| session::update(cx, key, None));
+            let _ = weak.update(cx, |ws, cx| {
+                ws.clear_agent_panes(cx);
+                session::update(cx, key, None)
+            });
             true
         });
         ws.schedule_prewarm(cx);
@@ -354,6 +383,7 @@ impl Workspace {
 
     /// Publica el estado de la ventana en el almacén de sesión (guardado agrupado, en segundo plano).
     fn save_state(&self, cx: &mut Context<Self>) {
+        self.report_panes(cx);
         if session::enabled(cx) && !self.tabs.is_empty() {
             let st = self.snapshot(cx);
             session::update(cx, self.key, Some(st));
@@ -449,6 +479,14 @@ impl Workspace {
     /// Cuántas veces una pestaña o panel adoptó el shell de reserva.
     pub fn prewarm_hits(&self) -> u32 {
         self.spare_hits
+    }
+
+    /// Sección visible de la barra derecha (`agents`, `ports`) o `None` (bench y pruebas).
+    pub fn right_panel(&self) -> Option<&'static str> {
+        self.right.map(|p| match p {
+            RightPanel::Agents => "agents",
+            RightPanel::Ports => "ports",
+        })
     }
 
     /// El panel activo está ampliado (zoom).
@@ -583,6 +621,7 @@ impl Workspace {
         self.tabs.remove(ix);
         if self.tabs.is_empty() {
             // Última pestaña: se cierra la ventana (la app sigue viva, como en macOS).
+            self.clear_agent_panes(cx);
             session::update(cx, self.key, None);
             window.remove_window();
             return;
@@ -859,6 +898,7 @@ impl Workspace {
             let (ts, th) = (terminal_settings.clone(), theme.clone());
             pane.terminal.update(cx, |t, cx| t.apply_settings(ts, th, window, cx));
         }
+        self.configure_agents(cx);
         self.show_toast_if_new(cx);
         cx.notify();
     }
@@ -869,15 +909,22 @@ impl Workspace {
             return;
         }
         self.toast_seen = toast.id;
-        self.toast = Some(toast.message);
-        // Un único temporizador de un disparo: no mantiene frames vivos en reposo.
-        self.toast_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOAST_TIME).await;
+        self.show_toast(toast.message, cx);
+    }
+
+    /// Muestra un aviso abajo a la derecha (se apilan; cada uno caduca solo a los 3 s).
+    pub(crate) fn show_toast(&mut self, message: SharedString, cx: &mut Context<Self>) {
+        self.toasts.push(&message, std::time::Instant::now());
+        // Un temporizador de un disparo por aviso: no mantiene frames vivos en reposo.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::toasts::LIFETIME + Duration::from_millis(50)).await;
             let _ = this.update(cx, |ws, cx| {
-                ws.toast = None;
-                cx.notify();
+                if ws.toasts.expire(std::time::Instant::now()) {
+                    cx.notify();
+                }
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -891,11 +938,27 @@ impl Workspace {
         [t.title(), t.process_name()].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| t!("tab-default-title").into())
     }
 
-    fn titlebar(&self, cx: &App) -> impl IntoElement {
+    fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Settings::get(cx);
-        let (th, o) = (&s.theme, s.config.appearance.background_opacity);
+        let (th, o) = (s.theme.clone(), s.config.appearance.background_opacity);
+        let (muted, fg, hover, accent) = (th.muted, th.fg, th.surface_hover, th.accent);
+        let icon = |id: &'static str, glyph: &'static str, on: bool| {
+            div()
+                .id(id)
+                .px_2()
+                .rounded_sm()
+                .text_size(px(14.))
+                .text_color(rgb(if on { accent } else { muted }))
+                .cursor_pointer()
+                .hover(move |d| d.bg(rgb(hover)).text_color(rgb(fg)))
+                // El clic no debe arrastrar la ventana.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(glyph)
+        };
+        let right = self.right;
         div()
             .id("titlebar")
+            .relative()
             .h(px(TITLEBAR_HEIGHT))
             .flex_none()
             .w_full()
@@ -915,6 +978,16 @@ impl Workspace {
                 }
             })
             .child(self.tab_title_at(self.active, cx))
+            .child(
+                div()
+                    .absolute()
+                    .right_2()
+                    .flex()
+                    .items_center()
+                    .child(icon("tb-activity", "∿", self.activity.is_some()).on_click(cx.listener(|ws, _, _, cx| ws.toggle_activity(cx))))
+                    .child(icon("tb-agents", "◉", right == Some(RightPanel::Agents)).on_click(cx.listener(|ws, _, window, cx| ws.toggle_right(RightPanel::Agents, window, cx))))
+                    .child(icon("tb-ports", "⇄", right == Some(RightPanel::Ports)).on_click(cx.listener(|ws, _, window, cx| ws.toggle_right(RightPanel::Ports, window, cx)))),
+            )
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1089,25 +1162,38 @@ impl Workspace {
         )
     }
 
-    fn toast_view(&self, cx: &App) -> Option<impl IntoElement> {
-        let message = self.toast.clone()?;
-        let th = &Settings::get(cx).theme;
-        Some(
-            div()
-                .absolute()
-                .right_3()
-                .bottom_3()
-                .max_w(px(420.))
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .bg(rgb(th.surface))
-                .border_1()
-                .border_color(rgb(th.warning))
-                .text_size(px(12.))
-                .text_color(rgb(th.fg))
-                .child(message),
-        )
+    fn toast_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.toasts.is_empty() {
+            return None;
+        }
+        let th = Settings::get(cx).theme.clone();
+        let items: Vec<gpui::AnyElement> = self
+            .toasts
+            .items()
+            .iter()
+            .map(|t| {
+                let id = t.id;
+                div()
+                    .id(("toast", id as usize))
+                    .max_w(px(420.))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(th.surface))
+                    .border_1()
+                    .border_color(rgb(th.warning))
+                    .text_size(px(12.))
+                    .text_color(rgb(th.fg))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.toasts.dismiss(id);
+                        cx.notify();
+                    }))
+                    .child(t.message.clone())
+                    .into_any_element()
+            })
+            .collect();
+        Some(div().absolute().right_3().bottom_3().flex().flex_col().gap_2().items_end().children(items))
     }
 }
 
@@ -1134,6 +1220,12 @@ impl Render for Workspace {
                 cx.notify();
             }))
             // Una sola pestaña y un panel: cerrar el panel cierra la ventana (y la app).
+            .on_action(cx.listener(|ws, _: &ToggleAgents, window, cx| ws.toggle_right(RightPanel::Agents, window, cx)))
+            .on_action(cx.listener(|ws, _: &ToggleActivity, _, cx| ws.toggle_activity(cx)))
+            .on_action(cx.listener(|ws, _: &TogglePorts, window, cx| ws.toggle_right(RightPanel::Ports, window, cx)))
+            .on_action(cx.listener(|ws, _: &JumpWaiting, _, cx| ws.jump_waiting(cx)))
+            .on_action(cx.listener(|ws, _: &AgentsInstall, window, cx| ws.integrations(true, window, cx)))
+            .on_action(cx.listener(|ws, _: &AgentsUninstall, window, cx| ws.integrations(false, window, cx)))
             .on_action(cx.listener(|ws, _: &NewTab, window, cx| ws.new_tab(window, cx)))
             // ⌘W cierra el panel activo (y la pestaña si era el último).
             .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_pane(window, cx)))
@@ -1178,9 +1270,11 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .when(self.sidebar, |d| d.child(self.sidebar(cx)))
-                    .child(div().flex_1().min_w_0().h_full().child(self.pane_area(cx))),
+                    .child(div().flex_1().min_w_0().h_full().child(self.pane_area(cx)))
+                    .children(self.right_bar(cx)),
             )
             .children(self.context_menu(cx))
+            .children(self.activity_popover(cx))
             .children(self.toast_view(cx))
     }
 }

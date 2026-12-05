@@ -20,6 +20,9 @@ pub enum Scenario {
     NewTab,
     Panes,
     Session,
+    AgentsPanel,
+    Ports,
+    HelperIdle,
 }
 
 pub struct Args {
@@ -46,6 +49,9 @@ impl Args {
             "new-tab" => Scenario::NewTab,
             "panes" => Scenario::Panes,
             "session" => Scenario::Session,
+            "agents-panel" => Scenario::AgentsPanel,
+            "ports" => Scenario::Ports,
+            "helper-idle" => Scenario::HelperIdle,
             other => {
                 eprintln!("escenario desconocido: {other}");
                 std::process::exit(2);
@@ -72,7 +78,7 @@ impl Args {
         let (program, args) = match self.scenario {
             Scenario::Latency => ("/bin/cat".to_owned(), vec![]),
             Scenario::Throughput => ("/bin/cat".to_owned(), vec![self.file.clone().expect("--file obligatorio")]),
-            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes | Scenario::Session => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
+            Scenario::IdleRss | Scenario::Startup | Scenario::NewTab | Scenario::Panes | Scenario::Session | Scenario::AgentsPanel | Scenario::Ports | Scenario::HelperIdle => ("/bin/zsh".to_owned(), vec!["-f".to_owned()]),
             // 10 000 líneas en el historial y después espera sin salir.
             Scenario::Scroll => ("/bin/sh".to_owned(), vec!["-c".to_owned(), "seq 1 10000; exec cat".to_owned()]),
         };
@@ -105,6 +111,9 @@ pub fn run(args: Args, reactor: Reactor, window: WindowHandle<Workspace>, cx: &m
             Scenario::NewTab => new_tab(window, cx, &mut out).await,
             Scenario::Panes => panes(window, cx, &mut out).await,
             Scenario::Session => session(window, cx, &mut out).await,
+            Scenario::AgentsPanel => right_bar("agents", window, cx, &mut out).await,
+            Scenario::Ports => right_bar("ports", window, cx, &mut out).await,
+            Scenario::HelperIdle => helper_idle(window, cx, &mut out).await,
         }
         println!("{}", out.to_json(args.scenario, args.empty_window, args.sessions));
         let _ = cx.update(|cx| cx.quit());
@@ -132,6 +141,9 @@ impl Metrics {
             Scenario::NewTab => "new-tab",
             Scenario::Panes => "panes",
             Scenario::Session => "session",
+            Scenario::AgentsPanel => "agents-panel",
+            Scenario::Ports => "ports",
+            Scenario::HelperIdle => "helper-idle",
         };
         let mut j = format!("{{\"scenario\":\"{name}\",\"metrics\":{{");
         for (i, (k, v)) in self.0.iter().enumerate() {
@@ -393,6 +405,99 @@ async fn panes(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Met
     out.add("idle_frames", (f1 - f0) as f64);
     out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
     out.add("threads", threads as f64);
+}
+
+/// Barra derecha: abre la sección (`agents` o `ports`), comprueba que se muestra, que se puede
+/// cambiar a la otra y volver, y que con ella abierta no hay frames en reposo.
+async fn right_bar(which: &'static str, window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    use bt_ui::workspace::*;
+    let s = wait_first_paint(window, cx).await;
+    sleep(cx, Duration::from_millis(300)).await;
+    let mut failures = 0u32;
+    let toggle = |agents: bool| -> Box<dyn gpui::Action> { if agents { Box::new(ToggleAgents) } else { Box::new(TogglePorts) } };
+    let t0 = marks::now_ns();
+    let _ = window.update(cx, |_, w, cx| w.dispatch_action(toggle(which == "agents"), cx));
+    let mut open_ms = f64::NAN;
+    for _ in 0..200 {
+        if window.read_with(cx, |ws, _| ws.right_panel()).ok().flatten() == Some(which) {
+            open_ms = (marks::now_ns() - t0) as f64 / 1e6;
+            break;
+        }
+        sleep(cx, Duration::from_millis(5)).await;
+    }
+    if open_ms.is_nan() {
+        eprintln!("{which}: la sección no se abrió");
+        failures += 1;
+    }
+    // Deja pintar un frame (el foco pasó al panel y las acciones se despachan desde él).
+    sleep(cx, Duration::from_millis(300)).await;
+    // Cambiar a la otra sección y volver.
+    for (agents, want) in [(which != "agents", if which == "agents" { "ports" } else { "agents" }), (which == "agents", which)] {
+        let _ = window.update(cx, |_, w, cx| w.dispatch_action(toggle(agents), cx));
+        sleep(cx, Duration::from_millis(150)).await;
+        if window.read_with(cx, |ws, _| ws.right_panel()).ok().flatten() != Some(want) {
+            let got = window.read_with(cx, |ws, _| ws.right_panel()).ok().flatten();
+            eprintln!("{which}: esperaba la sección {want}, hay {got:?}");
+            failures += 1;
+        }
+    }
+    sleep(cx, Duration::from_secs(1)).await;
+    let f0 = s.frames.load(Ordering::Relaxed);
+    sleep(cx, Duration::from_secs(3)).await;
+    let f1 = s.frames.load(Ordering::Relaxed);
+    let (footprint, threads) = self_usage();
+    out.add("failures", failures as f64);
+    out.add("open_ms", open_ms);
+    out.add("idle_frames", (f1 - f0) as f64);
+    out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
+    out.add("threads", threads as f64);
+}
+
+/// Auxiliar en reposo: lo lanza el propio escenario (el bench normal no lo hace) y mide su RSS y
+/// la CPU que gasta con la app inactiva y ninguna sección visible. Presupuesto: ≤ 15 MB y ≈ 0 CPU.
+async fn helper_idle(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
+    wait_first_paint(window, cx).await;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let helper = crate::helper::locate().and_then(|path| {
+        bt_ipc::Helper::start(bt_ipc::Options::new(path), move |e| {
+            if let bt_ipc::Event::Up { pid } = e {
+                let _ = tx.send(pid);
+            }
+        })
+        .ok()
+    });
+    let mut failures = 0u32;
+    let mut pid = None;
+    for _ in 0..400 {
+        if let Ok(p) = rx.try_recv() {
+            pid = Some(p as i32);
+            break;
+        }
+        sleep(cx, Duration::from_millis(10)).await;
+    }
+    let (mut rss_mb, mut cpu_ms) = (f64::NAN, f64::NAN);
+    match pid {
+        Some(pid) => {
+            sleep(cx, Duration::from_secs(2)).await;
+            let c0 = bt_platform::stats::cpu_ns(pid).unwrap_or(0);
+            sleep(cx, Duration::from_secs(5)).await;
+            let c1 = bt_platform::stats::cpu_ns(pid).unwrap_or(0);
+            rss_mb = bt_platform::stats::footprint_bytes(pid).unwrap_or(0) as f64 / (1024.0 * 1024.0);
+            cpu_ms = c1.saturating_sub(c0) as f64 / 1e6;
+            if rss_mb > 15.0 || cpu_ms > 50.0 {
+                eprintln!("helper-idle: {rss_mb:.1} MB, {cpu_ms:.1} ms de CPU en 5 s");
+                failures += 1;
+            }
+        }
+        None => {
+            eprintln!("helper-idle: el auxiliar no arrancó");
+            failures += 1;
+        }
+    }
+    drop(helper);
+    out.add("failures", failures as f64);
+    out.add("helper_rss_mb", rss_mb);
+    out.add("helper_cpu_ms_5s", cpu_ms);
 }
 
 /// Sesión de extremo a extremo: monta pestañas y paneles, espera al guardado con debounce, lee el

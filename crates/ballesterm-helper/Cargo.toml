@@ -1,0 +1,17 @@
+[package]
+name = "ballesterm-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ballesterm-helper"
+path = "src/main.rs"
+
+[dependencies]
+bt-ipc.workspace = true
+bt-agents.workspace = true
+bt-platform.workspace = true
+libc.workspace = true
+serde_json.workspace = true

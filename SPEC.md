@@ -20,7 +20,7 @@ ballesterm es un emulador de terminal nativo para macOS escrito en Rust. Se insp
 | Wiki | Markdown en disco: carpeta global + carpeta por proyecto. Con editor integrado, envío de comandos al panel, parámetros `{{arg}}` y opción de guardar un bloque como nota |
 | Idioma | Inglés y español (Fluent); por defecto, el idioma del sistema |
 | Shells | zsh (principal), bash y fish |
-| Agentes | Claude Code, Codex, OpenCode, Grok Build y un adaptador genérico |
+| Agentes | Claude Code, Codex, OpenCode, Grok Build, Antigravity y un adaptador genérico |
 
 ### Glosario
 
@@ -655,6 +655,7 @@ struct Block {
 | Claude Code | Hooks en `~/.claude/settings.json`: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SessionEnd` → `ballesterm-hook claude` (JSON por stdin con `session_id`, `cwd`, `hook_event_name`, `tool_name`, `message`) | `UserPromptSubmit`/`PreToolUse` → Working (paso = `tool_name` + resumen del input); `Notification` de permiso → Needs permission; `Notification` de inactividad → Waiting; `Stop` → Done; `SessionEnd` → Exited |
 | Codex | `notify = ["ballesterm-hook", "codex"]` en `~/.codex/config.toml` (recibe JSON como argumento al terminar un turno) + título OSC + proceso | Turno completado → Waiting o Done; proceso activo con salida reciente → Working |
 | OpenCode | Plugin JS en `~/.config/opencode/plugin/ballesterm.js` que llama a `ballesterm-hook opencode` en sus eventos de sesión | Evento de inactividad → Waiting o Done; evento de actividad → Working |
+| Antigravity | Hooks en `~/.gemini/config/hooks.json` (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `Stop`) → `ballesterm-hook antigravity` (JSON por stdin con `conversationId`, `cwd`, `hookEventName`, `toolCall`, `lastUserInput`, `error`). No hay evento de fin de sesión ni de permiso | `PreInvocation`/`PostInvocation`/`PreToolUse` → Working; `Stop` → Done (o Error si trae `error`); fin = el panel vuelve al prompt |
 | Grok Build | Proceso + título OSC (sin hooks conocidos) | Heurística de título |
 | Genérico | `ballesterm-hook generic --state working\|waiting\|done --message "…" [--title "…"]` | Directo |
 
@@ -768,7 +769,7 @@ ignore = ["*password*", "*TOKEN=*"]
 notify_waiting = true
 notify_done = true
 dock_badge = true
-enabled = ["claude", "codex", "opencode", "grok", "generic"]
+enabled = ["claude", "codex", "opencode", "grok", "antigravity", "generic"]
 
 [ports]
 scan_interval_ms = 2000
@@ -807,7 +808,7 @@ secure_keyboard_entry = false
 
 - `scripts/bundle.sh`: `cargo build --release` y después crea `ballesterm.app` con `Info.plist`, icono y los binarios `ballesterm-helper` y `ballesterm-hook` en `Contents/MacOS/`.
 - Firma ad hoc con `codesign --force --deep -s -`; las notificaciones necesitan un bundle identificado (`com.ballesterm.app`).
-- Opción del menú "Install CLI tools": enlaza `ballesterm-hook` (y un `ballesterm` para abrir pestañas desde la shell, p. ej. `ballesterm open ~/Dev/x`) en `~/.local/bin`.
+- Opción del menú "Install CLI tools": enlaza `ballesterm-hook` (y un `ballesterm` para abrir ventanas desde la shell, p. ej. `ballesterm open ~/Dev/x`) en `~/.local/bin`. `open` abre una ventana nueva en esa carpeta (la de un fichero, si se da uno); si la app no está en marcha, la arranca (ADR 0005).
 - Logs en `~/Library/Logs/ballesterm/`, con rotación diaria y 7 ficheros como máximo. Ante un panic se escribe un `crash-<fecha>.log`.
 - Requisito de compilación: Xcode con `xcodebuild -runFirstLaunch` y `xcodebuild -downloadComponent MetalToolchain` (lo necesita `gpui`; ADR 0001).
 - El menú nativo cuesta ~3,5 MB de RSS y se instala tras el primer frame para no retrasar el arranque (ADR 0002).
