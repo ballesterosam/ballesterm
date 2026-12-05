@@ -245,6 +245,7 @@ pub struct SessionConfig {
     pub cursor_blink: bool,
     /// Permitir que las apps escriban en el portapapeles con OSC 52.
     pub osc52: bool,
+    pub kitty_keyboard: bool,
     /// Emitir `SessionEvent::ShellMark` (fase 3).
     pub shell_marks: bool,
 }
@@ -259,6 +260,7 @@ impl SessionConfig {
             cursor_shape: CursorShape::Beam,
             cursor_blink: false,
             osc52: false,
+            kitty_keyboard: true,
             shell_marks: false,
         }
     }
@@ -269,6 +271,7 @@ fn term_config(cfg: &SessionConfig) -> Config {
         scrolling_history: cfg.scrollback,
         default_cursor_style: CursorStyle { shape: cfg.cursor_shape, blinking: cfg.cursor_blink },
         osc52: if cfg.osc52 { Osc52::OnlyCopy } else { Osc52::Disabled },
+        kitty_keyboard: cfg.kitty_keyboard,
         ..Config::default()
     }
 }

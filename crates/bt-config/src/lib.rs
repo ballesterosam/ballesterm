@@ -258,6 +258,8 @@ pub struct Terminal {
     pub prewarm: bool,
     pub confirm_multiline_paste: bool,
     pub osc52_clipboard: bool,
+    /// Kitty keyboard protocol: los programas lo activan con `CSI > u`; sin eso no cambia nada.
+    pub kitty_keyboard: bool,
 }
 
 impl Default for Terminal {
@@ -271,6 +273,7 @@ impl Default for Terminal {
             prewarm: true,
             confirm_multiline_paste: true,
             osc52_clipboard: false,
+            kitty_keyboard: true,
         }
     }
 }

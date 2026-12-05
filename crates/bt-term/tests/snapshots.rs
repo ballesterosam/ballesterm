@@ -140,3 +140,25 @@ snapshot!(vim);
 snapshot!(htop);
 snapshot!(unicode);
 snapshot!(tmux);
+
+/// Con `kitty_keyboard` activo, `CSI > flags u` / `CSI < u` empujan y sacan modos de la pila; sin
+/// él, la secuencia se ignora (la app solo ve xterm).
+#[test]
+fn kitty_keyboard_mode_stack() {
+    let run = |kitty: bool| {
+        let cfg = Config { kitty_keyboard: kitty, ..Config::default() };
+        let mut term = Term::new(cfg, &Size(80, 24), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"\x1b[>11u");
+        let pushed = *term.mode();
+        parser.advance(&mut term, b"\x1b[<u");
+        (pushed, *term.mode())
+    };
+    let (on, after) = run(true);
+    assert!(on.contains(bt_term::alacritty_terminal::term::TermMode::DISAMBIGUATE_ESC_CODES));
+    assert!(on.contains(bt_term::alacritty_terminal::term::TermMode::REPORT_EVENT_TYPES));
+    assert!(on.contains(bt_term::alacritty_terminal::term::TermMode::REPORT_ALTERNATE_KEYS) == false);
+    assert!(!after.intersects(bt_term::alacritty_terminal::term::TermMode::KITTY_KEYBOARD_PROTOCOL));
+    let (off, _) = run(false);
+    assert!(!off.intersects(bt_term::alacritty_terminal::term::TermMode::KITTY_KEYBOARD_PROTOCOL));
+}

@@ -12,3 +12,11 @@ Lo que no cubren los tests automáticos.
 - [ ] Menú de la app → «Activar teclado seguro»; `ioreg -l -w 0 | grep SecureInput` muestra el PID de ballesterm.
 - [ ] «Desactivar teclado seguro» lo quita.
 - [ ] Con `secure_keyboard_entry = true` en `config.toml`, arranca activado.
+
+## 3. Kitty keyboard protocol (6c)
+
+- [ ] `kitten show-key -m kitty`: ⌃C, ⌃⇧I, Esc, ⇧Enter, flechas muestran códigos Kitty; soltar teclas se informa (`:3`).
+- [ ] `nvim` reciente (con `kitty` activado): ⌃I distinto de Tab, ⌃⏎ y ⇧⏎ mapeables.
+- [ ] Fuera de esos programas (zsh normal) nada cambia: acentos, ⌥ como Meta, flechas, ⌃R.
+- [ ] Al salir de `kitten show-key` con ⌃C el terminal vuelve al modo normal.
+- [ ] Con `kitty_keyboard = false` en `config.toml`, `kitten show-key` no detecta el protocolo.

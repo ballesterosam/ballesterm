@@ -136,6 +136,135 @@ pub fn key_to_bytes(key: &str, key_char: Option<&str>, m: Mods, mode: TermMode, 
     Some(bytes)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyEvent {
+    Press,
+    Repeat,
+    Release,
+}
+
+/// Codificación del Kitty keyboard protocol (CSI u). Devuelve `None` si la tecla debe seguir el
+/// camino heredado (`key_to_bytes` o el IME): sin modo activo, texto sin modificadores, etc.
+///
+/// Alcance: `DISAMBIGUATE_ESC_CODES`, `REPORT_EVENT_TYPES` (pulsar, repetir, soltar),
+/// `REPORT_ALTERNATE_KEYS` (solo la tecla con ⇧), `REPORT_ALL_KEYS_AS_ESC` y
+/// `REPORT_ASSOCIATED_TEXT`. Las teclas de solo modificador no se informan (GPUI no las emite).
+pub fn kitty_key(key: &str, key_char: Option<&str>, m: Mods, mode: TermMode, meta: bool, ev: KeyEvent) -> Option<Vec<u8>> {
+    let all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+    if m.platform || !(all || mode.contains(TermMode::DISAMBIGUATE_ESC_CODES)) {
+        return None;
+    }
+    let types = mode.contains(TermMode::REPORT_EVENT_TYPES);
+    if ev == KeyEvent::Release && !types {
+        return None;
+    }
+    let alt = m.alt && meta;
+    let mods = 1 + m.shift as u8 + 2 * alt as u8 + 4 * m.control as u8;
+    let event = match ev {
+        KeyEvent::Press => 1,
+        KeyEvent::Repeat if types => 2,
+        KeyEvent::Repeat => 1,
+        KeyEvent::Release => 3,
+    };
+    // `;mods[:evento]` (vacío si no hace falta).
+    let mod_field = |text: bool| -> String {
+        if mods == 1 && event == 1 {
+            if text { ";".into() } else { String::new() }
+        } else if event == 1 {
+            format!(";{mods}")
+        } else {
+            format!(";{mods}:{event}")
+        }
+    };
+    // Teclas funcionales con codificación heredada: solo cambian para repetir/soltar.
+    let functional = |num: u8, final_: &str| -> Option<Vec<u8>> {
+        if event == 1 {
+            return None;
+        }
+        let tail = format!(";{mods}:{event}");
+        Some(if final_ == "~" { format!("\x1b[{num}{tail}~") } else { format!("\x1b[1{tail}{final_}") }.into_bytes())
+    };
+    let csi_u = |cp: u32, shifted: Option<u32>, text: Option<&str>| -> Vec<u8> {
+        let mut s = format!("\x1b[{cp}");
+        if let Some(sh) = shifted {
+            s.push_str(&format!(":{sh}"));
+        }
+        s.push_str(&mod_field(text.is_some()));
+        if let Some(t) = text {
+            s.push(';');
+            s.push_str(&t.chars().map(|c| (c as u32).to_string()).collect::<Vec<_>>().join(":"));
+        }
+        s.push('u');
+        s.into_bytes()
+    };
+    let out = match key {
+        "up" => return functional(1, "A"),
+        "down" => return functional(1, "B"),
+        "right" => return functional(1, "C"),
+        "left" => return functional(1, "D"),
+        "home" => return functional(1, "H"),
+        "end" => return functional(1, "F"),
+        "pageup" => return functional(5, "~"),
+        "pagedown" => return functional(6, "~"),
+        "delete" => return functional(3, "~"),
+        "insert" => return functional(2, "~"),
+        "f1" => return functional(1, "P"),
+        "f2" => return functional(1, "Q"),
+        "f3" => return functional(13, "~"),
+        "f4" => return functional(1, "S"),
+        "f5" => return functional(15, "~"),
+        "f6" => return functional(17, "~"),
+        "f7" => return functional(18, "~"),
+        "f8" => return functional(19, "~"),
+        "f9" => return functional(20, "~"),
+        "f10" => return functional(21, "~"),
+        "f11" => return functional(23, "~"),
+        "f12" => return functional(24, "~"),
+        // Enter, Tab y Backspace conservan su byte salvo con modificadores o "todas las teclas".
+        "enter" | "tab" | "backspace" => {
+            if !all && (mods == 1 || ev == KeyEvent::Release) {
+                return None;
+            }
+            let cp = match key {
+                "enter" => 13,
+                "tab" => 9,
+                _ => 127,
+            };
+            csi_u(cp, None, None)
+        }
+        "escape" => csi_u(27, None, None),
+        _ => {
+            let cp = if key == "space" {
+                32
+            } else {
+                let mut it = key.chars();
+                match (it.next(), it.next()) {
+                    (Some(c), None) => c.to_lowercase().next().map_or(c as u32, |l| l as u32),
+                    _ => return None,
+                }
+            };
+            // Sin ⌥ como Meta, ⌥+tecla es texto compuesto: lo resuelve el IME salvo en "todas".
+            if m.alt && !meta && !all {
+                return None;
+            }
+            // Texto normal (con ⇧ como mucho): lo inserta el IME salvo en "todas las teclas".
+            if !all && !(alt || m.control) {
+                return None;
+            }
+            let shifted = (mode.contains(TermMode::REPORT_ALTERNATE_KEYS) && m.shift)
+                .then(|| key_char.and_then(|t| (t.chars().count() == 1).then(|| t.chars().next().unwrap() as u32)))
+                .flatten()
+                .filter(|&sh| sh != cp);
+            let text = (all && mode.contains(TermMode::REPORT_ASSOCIATED_TEXT) && ev != KeyEvent::Release && !m.control && !alt)
+                .then_some(key_char)
+                .flatten()
+                .filter(|t| !t.is_empty());
+            csi_u(cp, shifted, text)
+        }
+    };
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +300,57 @@ mod tests {
         assert_eq!(k("a", Mods::default()), None);
         assert_eq!(k("v", Mods { platform: true, ..Default::default() }), None);
         assert_eq!(k("enter", Mods::default()).unwrap(), b"\r");
+    }
+
+    fn kk(key: &str, m: Mods, mode: TermMode, ev: KeyEvent) -> Option<Vec<u8>> {
+        kitty_key(key, None, m, mode, true, ev)
+    }
+
+    #[test]
+    fn kitty_disambiguate() {
+        let d = TermMode::DISAMBIGUATE_ESC_CODES;
+        let ctrl = Mods { control: true, ..Default::default() };
+        let shift = Mods { shift: true, ..Default::default() };
+        // Sin modo activo no hay nada que hacer.
+        assert_eq!(kk("a", ctrl, TermMode::empty(), KeyEvent::Press), None);
+        assert_eq!(kk("escape", Mods::default(), d, KeyEvent::Press).unwrap(), b"\x1b[27u");
+        assert_eq!(kk("c", ctrl, d, KeyEvent::Press).unwrap(), b"\x1b[99;5u");
+        assert_eq!(kk("i", Mods { control: true, shift: true, ..Default::default() }, d, KeyEvent::Press).unwrap(), b"\x1b[105;6u");
+        // Texto sin modificadores o con ⇧: IME. Enter/Tab/Backspace heredados.
+        assert_eq!(kk("a", Mods::default(), d, KeyEvent::Press), None);
+        assert_eq!(kk("a", shift, d, KeyEvent::Press), None);
+        assert_eq!(kk("enter", Mods::default(), d, KeyEvent::Press), None);
+        assert_eq!(kk("enter", shift, d, KeyEvent::Press).unwrap(), b"\x1b[13;2u");
+        // Flechas: heredadas al pulsar.
+        assert_eq!(kk("up", Mods::default(), d, KeyEvent::Press), None);
+        // ⌘ nunca.
+        assert_eq!(kk("c", Mods { platform: true, ..Default::default() }, d, KeyEvent::Press), None);
+    }
+
+    #[test]
+    fn kitty_event_types_and_all_keys() {
+        let t = TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_EVENT_TYPES;
+        let ctrl = Mods { control: true, ..Default::default() };
+        assert_eq!(kk("c", ctrl, t, KeyEvent::Release).unwrap(), b"\x1b[99;5:3u");
+        assert_eq!(kk("c", ctrl, t, KeyEvent::Repeat).unwrap(), b"\x1b[99;5:2u");
+        assert_eq!(kk("up", Mods::default(), t, KeyEvent::Release).unwrap(), b"\x1b[1;1:3A");
+        assert_eq!(kk("escape", Mods::default(), t, KeyEvent::Release).unwrap(), b"\x1b[27;1:3u");
+        // Sin REPORT_EVENT_TYPES no se informa de soltar.
+        assert_eq!(kk("c", ctrl, TermMode::DISAMBIGUATE_ESC_CODES, KeyEvent::Release), None);
+        // Texto soltado no se informa sin "todas las teclas".
+        assert_eq!(kk("a", Mods::default(), t, KeyEvent::Release), None);
+        let all = TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC | TermMode::REPORT_EVENT_TYPES;
+        assert_eq!(kk("a", Mods::default(), all, KeyEvent::Press).unwrap(), b"\x1b[97u");
+        assert_eq!(kk("a", Mods::default(), all, KeyEvent::Release).unwrap(), b"\x1b[97;1:3u");
+        assert_eq!(kk("enter", Mods::default(), all, KeyEvent::Press).unwrap(), b"\x1b[13u");
+        assert_eq!(kk("space", Mods::default(), all, KeyEvent::Press).unwrap(), b"\x1b[32u");
+    }
+
+    #[test]
+    fn kitty_alternate_keys_and_text() {
+        let mode = TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC | TermMode::REPORT_ALTERNATE_KEYS | TermMode::REPORT_ASSOCIATED_TEXT;
+        let shift = Mods { shift: true, ..Default::default() };
+        assert_eq!(kitty_key("a", Some("A"), shift, mode, false, KeyEvent::Press).unwrap(), b"\x1b[97:65;2;65u");
+        assert_eq!(kitty_key("a", Some("a"), Mods::default(), mode, false, KeyEvent::Press).unwrap(), b"\x1b[97;;97u");
     }
 }

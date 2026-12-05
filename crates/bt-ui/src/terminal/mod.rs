@@ -28,7 +28,7 @@ use bt_term::{marks, Palette, Reactor, SessionConfig, SessionEvent, SessionId, S
 use futures::StreamExt;
 use gpui::{
     actions, div, prelude::*, px, rgb, App, Bounds, ClipboardItem, Context, CursorStyle, Entity, EventEmitter,
-    FocusHandle, Focusable, Font, FontStyle, FontWeight, KeyDownEvent, ModifiersChangedEvent, MouseButton,
+    FocusHandle, Focusable, Font, FontStyle, FontWeight, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PromptLevel, ScrollDelta, ScrollWheelEvent, SharedString,
     Task, UTF16Selection, Window, font, point,
 };
@@ -80,6 +80,7 @@ pub struct TerminalSettings {
     pub copy_on_select: bool,
     pub confirm_multiline_paste: bool,
     pub osc52: bool,
+    pub kitty_keyboard: bool,
     pub bell: bool,
     pub shell_program: Option<String>,
     pub shell_args: Vec<String>,
@@ -114,6 +115,7 @@ impl TerminalSettings {
             copy_on_select: c.terminal.copy_on_select,
             confirm_multiline_paste: c.terminal.confirm_multiline_paste,
             osc52: c.terminal.osc52_clipboard,
+            kitty_keyboard: c.terminal.kitty_keyboard,
             bell: c.terminal.bell != "off",
             shell_program: c.shell_program(),
             shell_args: c.shell.args.clone(),
@@ -381,6 +383,7 @@ impl TerminalView {
         cfg.cursor_shape = settings.cursor_shape;
         cfg.cursor_blink = settings.cursor_blink;
         cfg.osc52 = settings.osc52;
+        cfg.kitty_keyboard = settings.kitty_keyboard;
         cfg.shell_marks = spawn_opts.integration_dir.is_some();
         let session = TermSession::spawn(reactor, bt_term::next_session_id(), &cfg, notifier)?;
         Ok((session, rx))
@@ -573,6 +576,7 @@ impl TerminalView {
             || settings.cursor_shape != self.settings.cursor_shape
             || settings.cursor_blink != self.settings.cursor_blink
             || settings.osc52 != self.settings.osc52
+            || settings.kitty_keyboard != self.settings.kitty_keyboard
             || *theme != *self.theme;
         if family_changed {
             self.fonts = make_fonts(window, &settings.font_family);
@@ -593,6 +597,7 @@ impl TerminalView {
             cfg.cursor_shape = self.settings.cursor_shape;
             cfg.cursor_blink = self.settings.cursor_blink;
             cfg.osc52 = self.settings.osc52;
+            cfg.kitty_keyboard = self.settings.kitty_keyboard;
             self.session.reconfigure(&cfg);
         }
         // Las filas conformadas dependen de fuente y colores: se rehacen una vez.
@@ -728,11 +733,37 @@ impl TerminalView {
         let m = keys::Mods { shift: k.modifiers.shift, alt: k.modifiers.alt, control: k.modifiers.control, platform: k.modifiers.platform };
         let mode = self.session.term().lock().mode().to_owned();
         let meta = m.alt && keys::alt_is_meta(self.settings.option_as_alt);
+        if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
+            let kev = if ev.is_held { keys::KeyEvent::Repeat } else { keys::KeyEvent::Press };
+            if let Some(bytes) = keys::kitty_key(&k.key, k.key_char.as_deref(), m, mode, meta, kev) {
+                self.write_input(&bytes, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         if let Some(bytes) = keys::key_to_bytes(&k.key, k.key_char.as_deref(), m, mode, meta) {
             self.write_input(&bytes, cx);
             if k.key == "enter" {
                 self.refresh_proc_info_later(Duration::from_millis(300), cx);
             }
+            cx.stop_propagation();
+        }
+    }
+
+    /// Soltar una tecla: solo se informa en el modo Kitty con `REPORT_EVENT_TYPES`.
+    fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.exited.is_some() || self.marked.is_some() || self.find.is_some() || self.ed.search.is_some() {
+            return;
+        }
+        let mode = self.session.term().lock().mode().to_owned();
+        if !mode.contains(TermMode::REPORT_EVENT_TYPES) {
+            return;
+        }
+        let k = &ev.keystroke;
+        let m = keys::Mods { shift: k.modifiers.shift, alt: k.modifiers.alt, control: k.modifiers.control, platform: k.modifiers.platform };
+        let meta = m.alt && keys::alt_is_meta(self.settings.option_as_alt);
+        if let Some(bytes) = keys::kitty_key(&k.key, k.key_char.as_deref(), m, mode, meta, keys::KeyEvent::Release) {
+            self.session.write(&bytes);
             cx.stop_propagation();
         }
     }
@@ -1318,6 +1349,7 @@ impl Render for TerminalView {
             .bg(gpui::Hsla::from(rgb(self.palette.bg)).opacity(self.settings.background_opacity))
             .cursor(cursor)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
