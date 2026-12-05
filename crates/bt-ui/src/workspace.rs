@@ -964,7 +964,7 @@ impl Workspace {
         let group: SharedString = format!("tab-{id}").into();
         let (hover, fg, muted, accent) = (th.surface_hover, th.fg, th.muted, th.accent);
         let label = match &self.renaming {
-            Some((rid, input, _)) if *rid == id => div().child(input.clone()).into_any_element(),
+            Some((rid, input, _)) if *rid == id => div().flex_1().min_w_0().child(input.clone()).into_any_element(),
             _ => div()
                 .flex_1()
                 .min_w_0()
