@@ -24,7 +24,7 @@ pub enum MarkKind {
     CommandStart,
     /// OSC 133;C: el comando empieza a ejecutarse.
     CommandExecuted,
-    /// OSC 133;D[;código]: el comando terminó.
+    /// OSC 133;D con código opcional: el comando terminó.
     CommandFinished(Option<i32>),
     /// OSC 7: directorio de trabajo (ruta ya decodificada).
     Cwd(String),

@@ -26,6 +26,7 @@ pub struct Config {
     pub agents: Agents,
     pub ports: Ports,
     pub wiki: Wiki,
+    pub privacy: Privacy,
     /// `"accion.id" = "cmd-shift-a"`; vacío = atajos por defecto.
     pub keybindings: BTreeMap<String, String>,
 }
@@ -43,9 +44,18 @@ impl Default for Config {
             agents: Agents::default(),
             ports: Ports::default(),
             wiki: Wiki::default(),
+            privacy: Privacy::default(),
             keybindings: BTreeMap::new(),
         }
     }
+}
+
+/// `[privacy]`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(default)]
+pub struct Privacy {
+    /// Secure Keyboard Entry de macOS (F63). Apagado por defecto: rompe algunos gestores de texto.
+    pub secure_keyboard_entry: bool,
 }
 
 /// `[agents]` (§3.5, §6.13).
@@ -397,6 +407,13 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn privacy_secure_keyboard_entry() {
+        assert!(!super::Config::default().privacy.secure_keyboard_entry);
+        let c = super::Config::parse("[privacy]\nsecure_keyboard_entry = true\n").unwrap();
+        assert!(c.privacy.secure_keyboard_entry);
+    }
+
     use super::*;
 
     #[test]

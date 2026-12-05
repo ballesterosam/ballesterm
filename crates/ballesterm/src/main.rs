@@ -12,7 +12,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use bt_term::Reactor;
 use bt_i18n::t;
 use bt_ui::workspace::{About, InstallCli, NewWindow, Quit, WorkspaceOptions};
-use gpui::{App, Application, Menu, MenuItem, OsAction};
+use gpui::{actions, App, Application, Menu, MenuItem, OsAction};
+
+actions!(privacy, [ToggleSecureInput]);
 
 /// Desactiva el menú de acentos de macOS al mantener una tecla (`ApplePressAndHoldEnabled`) para
 /// que la tecla se repita, como en cualquier terminal. Solo afecta a esta app y debe hacerse
@@ -109,6 +111,11 @@ fn main() {
             bt_ui::workspace::open_window(cx, WorkspaceOptions { spawn: Default::default(), empty: false, restore: None });
         });
         cx.on_action(|_: &InstallCli, cx| bt_ui::workspace::install_cli(cx));
+        cx.on_action(|_: &ToggleSecureInput, cx| {
+            bt_platform::secure_input::toggle();
+            // Reescribe el menú para reflejar el estado.
+            install_menus(cx);
+        });
         cx.on_action(|_: &About, cx| {
             let msg = format!("ballesterm {}", env!("CARGO_PKG_VERSION"));
             if let Some(w) = cx.active_window() {
@@ -182,7 +189,7 @@ fn install_menus(cx: &mut App) {
     cx.set_menus(vec![
         Menu {
             name: "ballesterm".into(),
-            items: vec![MenuItem::action(t!("menu-about"), About), MenuItem::action(t!("menu-install-cli"), InstallCli), MenuItem::separator(), MenuItem::action(t!("menu-quit"), Quit)],
+            items: vec![MenuItem::action(t!("menu-about"), About), MenuItem::action(t!("menu-install-cli"), InstallCli), MenuItem::action(if bt_platform::secure_input::is_on() { t!("menu-secure-input-off") } else { t!("menu-secure-input-on") }, ToggleSecureInput), MenuItem::separator(), MenuItem::action(t!("menu-quit"), Quit)],
         },
         Menu {
             name: t!("menu-edit").into(),

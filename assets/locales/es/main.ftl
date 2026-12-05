@@ -202,3 +202,5 @@ wiki-create-project = + Crear wiki para { $name }
 wiki-project-created = Wiki del proyecto creada en { $dir }
 wiki-move-global = Mover a la wiki global
 wiki-move-project = Mover a la wiki del proyecto
+menu-secure-input-on = Activar teclado seguro
+menu-secure-input-off = Desactivar teclado seguro

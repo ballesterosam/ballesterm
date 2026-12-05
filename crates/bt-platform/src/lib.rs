@@ -7,3 +7,4 @@ pub mod notify;
 pub mod stats;
 pub mod cli;
 pub mod files;
+pub mod secure_input;

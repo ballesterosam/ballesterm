@@ -65,6 +65,7 @@ fn apply_language(config: &Config) {
 /// Instala la configuración inicial. `path = None` (bench) no carga temas ni vigila nada.
 pub fn init(cx: &mut App, config: Config, path: Option<PathBuf>) {
     apply_language(&config);
+    bt_platform::secure_input::set(config.privacy.secure_keyboard_entry);
     let custom = path.as_deref().and_then(theme::themes_dir).map(|d| theme::load_custom(&d).0).unwrap_or_default();
     let theme = Settings::resolve_theme(&config, &custom, cx);
     crate::theme::set(cx, theme.clone());
@@ -146,6 +147,9 @@ fn apply_reload(cx: &mut App, (config, (themes, theme_errors)): (Result<Config, 
         return;
     }
     apply_language(&config_now);
+    if cx.global::<Settings>().config.privacy != config_now.privacy {
+        bt_platform::secure_input::set(config_now.privacy.secure_keyboard_entry);
+    }
     crate::keymap::bind_all(cx, &config_now.keybindings);
     let theme = Settings::resolve_theme(&config_now, &custom, cx);
     crate::theme::set(cx, theme.clone());
