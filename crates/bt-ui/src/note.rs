@@ -118,6 +118,18 @@ pub struct NoteView {
 
 impl EventEmitter<NoteEvent> for NoteView {}
 
+impl NoteView {
+    /// Una imagen terminó de cargar: su bloque cambia de alto y la lista debe volver a medirlo.
+    pub(crate) fn images_changed(&mut self, cx: &mut Context<Self>) {
+        for (ix, n) in self.note.nodes.iter().enumerate() {
+            if matches!(n.block, Block::Image { .. }) {
+                self.list.splice(ix..ix + 1, 1);
+            }
+        }
+        cx.notify();
+    }
+}
+
 impl Focusable for NoteView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -489,12 +501,17 @@ impl Render for NoteView {
                 let note = self.note.clone();
                 let me = me.clone();
                 let status: Rc<HashMap<usize, StepState>> = Rc::new(self.run.as_ref().map(|r| r.states.iter().copied().collect()).unwrap_or_default());
-                list(self.list.clone(), move |ix, _, cx| {
+                let base = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
+                list(self.list.clone(), move |ix, window, cx| {
                     let Some(node) = note.nodes.get(ix) else { return div().into_any_element() };
                     let exec = note.exec.iter().find(|b| b.node == ix);
                     let th = Settings::get(cx).theme.clone();
                     let mono: SharedString = Settings::get(cx).config.appearance.font_family.clone().into();
-                    let block = render_block(ix, node, exec, exec.and_then(|b| status.get(&b.index).copied()), &me, &th, &mono);
+                    let block = if let Block::Image { src, alt } = &node.block {
+                        image_block(src, alt, &base, &me, &th, window, cx)
+                    } else {
+                        render_block(ix, node, exec, exec.and_then(|b| status.get(&b.index).copied()), &me, &th, &mono)
+                    };
                     div().w_full().flex().justify_center().px_4().pb_2().child(div().w_full().max_w(px(CONTENT_WIDTH)).child(block)).into_any_element()
                 })
                 .size_full()
@@ -842,6 +859,34 @@ fn render_block(ix: usize, node: &Node, exec: Option<&ExecBlock>, status: Option
                 .into_any_element()
         }
         Block::Code { lang, text } => code_block(ix, lang.as_deref(), text, exec, status, me, th, mono),
+        // Las imágenes se pintan con `image_block` (necesita la ventana y la caché).
+        Block::Image { .. } => div().into_any_element(),
+    }
+}
+
+/// `![alt](src)`: la imagen reducida al ancho de la nota. Mientras carga o si falla, un recuadro con
+/// texto; las URLs remotas no se descargan.
+fn image_block(src: &str, alt: &str, base: &Path, me: &Entity<NoteView>, th: &Theme, window: &mut Window, cx: &mut App) -> AnyElement {
+    for dropped in crate::images::take_dropped(cx) {
+        let _ = window.drop_image(dropped);
+    }
+    let boxed = |text: String| div().px_3().py_2().rounded_md().border_1().border_color(rgb(th.border)).text_size(px(12.)).text_color(rgb(th.muted)).child(text).into_any_element();
+    let Some(path) = crate::images::resolve_src(src, base) else {
+        return boxed(t!("note-image-remote", name = if alt.is_empty() { src.to_owned() } else { alt.to_owned() }));
+    };
+    let weak = me.downgrade();
+    let waiter: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+        let _ = weak.update(cx, |v, cx| v.images_changed(cx));
+    });
+    match crate::images::lookup(cx, &path, (CONTENT_WIDTH * 2.) as u32, waiter) {
+        crate::images::Lookup::Loading => boxed(t!("note-image-loading")),
+        crate::images::Lookup::Failed => boxed(t!("note-image-failed", path = path.display().to_string())),
+        crate::images::Lookup::Ready(img, (w, h)) => {
+            // 1 px = 1 punto hasta el ancho de la nota; más grande se reduce (y se ve nítida en Retina).
+            let lw = (w as f32).min(CONTENT_WIDTH);
+            let lh = lw * h as f32 / w.max(1) as f32;
+            div().child(gpui::img(gpui::ImageSource::Render(img)).w(px(lw)).h(px(lh)).rounded_md()).into_any_element()
+        }
     }
 }
 

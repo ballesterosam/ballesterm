@@ -620,6 +620,35 @@ async fn wiki(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, o
             }
         }
     }
+    // Imágenes en notas (6f): una nota con 20 imágenes grandes. La caché global no puede pasar de su
+    // presupuesto (32 MB) y las imágenes visibles deben cargarse.
+    let mut md = String::from("# Imágenes\n\n");
+    for i in 0..20u8 {
+        let p = pv_dir.join(format!("img{i}.png"));
+        // Una sola codificación (el montón de la propia generación no debe contar como memoria de imágenes).
+        if i == 0 {
+            let _ = image::RgbaImage::from_pixel(2400, 1600, image::Rgba([40, 90, 200, 255])).save(&p);
+        } else {
+            let _ = std::fs::copy(pv_dir.join("img0.png"), &p);
+        }
+        md.push_str(&format!("Figura {i}\n\n![fig {i}]({})\n\n", p.display()));
+    }
+    let imgs_note = dir.join("imagenes.md");
+    let _ = std::fs::write(&imgs_note, md);
+    sleep(cx, Duration::from_millis(300)).await;
+    let rss0 = self_usage().0;
+    let _ = window.update(cx, |ws, w, cx| ws.open_note(imgs_note.clone(), w, cx));
+    sleep(cx, Duration::from_millis(1500)).await;
+    let images_bytes = window.update(cx, |_, _, cx| bt_ui::images::cached_bytes(cx)).unwrap_or(0);
+    let images_rss_mb = self_usage().0.saturating_sub(rss0) as f64 / (1024.0 * 1024.0);
+    if images_rss_mb > 160.0 {
+        eprintln!("wiki: las imágenes añadieron {images_rss_mb:.0} MB de memoria (máximo 160)");
+        failures += 1;
+    }
+    if images_bytes == 0 || images_bytes > bt_ui::images::BUDGET_BYTES {
+        eprintln!("wiki: la caché de imágenes tiene {images_bytes} bytes (debe estar entre 1 y {})", bt_ui::images::BUDGET_BYTES);
+        failures += 1;
+    }
     let _ = std::fs::remove_dir_all(&pv_dir);
     // Run all: un runbook de tres pasos con el segundo fallando debe parar ahí (si la terminal tiene
     // integración de shell; si no, el aviso «bloqueado» es el comportamiento correcto y no cuenta).
@@ -681,6 +710,8 @@ async fn wiki(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, o
     out.add("quick_ms", quick_ms);
     out.add("palette_ms", palette_ms);
     out.add("preview_ms", preview_ms);
+    out.add("images_cache_mb", images_bytes as f64 / (1024.0 * 1024.0));
+    out.add("images_rss_mb", images_rss_mb);
     out.add("idle_frames", (f1 - f0) as f64);
     out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
     out.add("threads", threads as f64);

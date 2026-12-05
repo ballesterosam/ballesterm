@@ -159,6 +159,7 @@ pub enum Kind {
 
 #[derive(Clone, Debug)]
 pub struct Preview {
+    pub path: PathBuf,
     pub name: String,
     pub dir: String,
     pub kind: Kind,
@@ -219,7 +220,7 @@ pub fn inspect(path: &Path, line: Option<u32>) -> Option<Preview> {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     let dir = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
     let age_secs = meta.modified().ok().and_then(|m| m.elapsed().ok()).map(|d| d.as_secs());
-    let base = |kind, total_lines, body| Preview { name: name.clone(), dir: dir.clone(), kind, size: meta.len(), age_secs, total_lines, body };
+    let base = |kind, total_lines, body| Preview { path: path.to_path_buf(), name: name.clone(), dir: dir.clone(), kind, size: meta.len(), age_secs, total_lines, body };
 
     if meta.is_dir() {
         let mut entries: Vec<(String, bool)> = std::fs::read_dir(path).ok()?.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.file_type().is_ok_and(|t| t.is_dir()))).collect();

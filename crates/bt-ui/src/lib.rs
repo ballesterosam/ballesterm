@@ -5,6 +5,7 @@ pub mod agents;
 pub mod toasts;
 pub mod complete;
 pub mod history;
+pub mod images;
 pub mod keymap;
 pub mod note;
 pub mod note_editor;

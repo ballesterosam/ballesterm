@@ -276,3 +276,6 @@ preview-image = Imagen
 preview-binary = Archivo binario
 preview-lines = { $n } líneas
 preview-more = … y { $n } más
+note-image-loading = Cargando imagen…
+note-image-failed = No se pudo cargar la imagen: { $path }
+note-image-remote = Imagen remota (no se descarga): { $name }

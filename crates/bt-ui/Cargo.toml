@@ -13,6 +13,7 @@ bt-history.workspace = true
 bt-complete.workspace = true
 regex.workspace = true
 nucleo-matcher.workspace = true
+image.workspace = true
 unicode-width.workspace = true
 bt-input.workspace = true
 bt-wiki.workspace = true

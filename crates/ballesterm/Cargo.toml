@@ -17,6 +17,7 @@ bt-config.workspace = true
 bt-i18n.workspace = true
 bt-ipc.workspace = true
 bt-platform.workspace = true
+image.workspace = true
 libc.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

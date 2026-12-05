@@ -47,6 +47,8 @@ pub enum Block {
     Quote(Vec<Span>),
     Table { aligns: Vec<Align>, head: Vec<Cell>, rows: Vec<Vec<Cell>> },
     Rule,
+    /// `![alt](src)`: imagen propia (el texto anterior y posterior forman sus propios bloques).
+    Image { src: String, alt: String },
 }
 
 /// Un bloque con su rango de bytes en el texto analizado (para llevar el cursor del editor al bloque).
@@ -73,6 +75,7 @@ pub fn parse_nodes(src: &str) -> Vec<Node> {
     let mut quote_depth = 0u32;
     let mut code: Option<(Option<String>, String)> = None;
     let mut table: Option<TableState> = None;
+    let mut image: Option<(String, String)> = None;
     let mut start = 0usize;
 
     // Vuelca los spans acumulados como párrafo, elemento de lista o cita.
@@ -196,6 +199,21 @@ pub fn parse_nodes(src: &str) -> Vec<Node> {
                     t.row.push(std::mem::take(&mut spans));
                 }
             }
+            Event::Start(Tag::Image { dest_url, .. }) if code.is_none() && table.is_none() => {
+                flush!(range.start, quote_depth > 0);
+                image = Some((dest_url.to_string(), String::new()));
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((src, alt)) = image.take() {
+                    out.push(Node { block: Block::Image { src, alt }, range: range.clone() });
+                    start = range.end;
+                }
+            }
+            Event::Text(t) | Event::Code(t) if image.is_some() => {
+                if let Some((_, alt)) = &mut image {
+                    alt.push_str(&t);
+                }
+            }
             Event::Start(Tag::Strong) => style.bold = true,
             Event::End(TagEnd::Strong) => style.bold = false,
             Event::Start(Tag::Emphasis) => style.italic = true,
@@ -317,5 +335,14 @@ mod tests {
         let n = parse_nodes(md);
         assert_eq!(&md[n[0].range.clone()], "- uno\n");
         assert_eq!(&md[n[1].range.clone()], "- dos\n");
+    }
+
+    #[test]
+    fn images_are_blocks() {
+        let b = parse("Antes ![captura **uno**](img/a%20b.png) después\n\n![](https://x.test/y.png)\n");
+        assert_eq!(b[0], Block::Paragraph(vec![plain("Antes ")]));
+        assert_eq!(b[1], Block::Image { src: "img/a%20b.png".into(), alt: "captura uno".into() });
+        assert_eq!(b[2], Block::Paragraph(vec![plain(" después")]));
+        assert_eq!(b[3], Block::Image { src: "https://x.test/y.png".into(), alt: String::new() });
     }
 }

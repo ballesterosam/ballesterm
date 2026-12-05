@@ -39,3 +39,12 @@ Lo que no cubren los tests automáticos.
 - [ ] ⌘ pulsado subraya rutas que existen (y URLs) y no las que no existen; ⌘+clic abre la ruta con la app por defecto.
 - [ ] Con `[editor] open_command = "code -g {path}:{line}"` ⌘+clic en `src/main.rs:42` abre VS Code en la línea 42 (también con rutas con espacios).
 - [ ] ⌘+clic en una URL de la salida la abre en el navegador.
+
+## 6. Imágenes en notas (6f)
+
+- [ ] Una nota con `![captura](img/a.png)` muestra la imagen, nítida y al ancho de la nota; con una ruta con espacios (`%20`) también.
+- [ ] Una nota con 20 capturas grandes se desplaza con fluidez y sin saltos al cargar; Activity Monitor no pasa de +100 MB sobre la nota sin imágenes.
+- [ ] Una imagen que no existe o corrupta muestra «No se pudo cargar la imagen».
+- [ ] `![x](https://…)` muestra «Imagen remota (no se descarga)» y no hay tráfico de red.
+- [ ] Al pasar el ratón sobre la ruta de un PNG en la salida del terminal, el popover enseña una miniatura.
+- [ ] Cambiar el tema o el tamaño de letra con imágenes abiertas no las rompe.

@@ -1404,7 +1404,7 @@ impl Render for TerminalView {
             .child(TerminalElement::new(cx.entity()))
             .children(self.search_popover())
             .children(self.completion_menu())
-            .children(self.preview_popover())
+            .children(self.preview_popover(window, cx))
             .children(self.find_bar(cx))
             .when_some(self.exited, |d, code| {
                 let code = code.map_or("?".into(), |c| c.to_string());

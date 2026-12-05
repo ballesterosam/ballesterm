@@ -17,6 +17,8 @@ const DELAY: Duration = Duration::from_millis(350);
 const POPOVER_W: f32 = 560.;
 const POPOVER_MAX_H: f32 = 380.;
 const LINE_H: f32 = 17.;
+/// Alto reservado a la miniatura de una imagen.
+const THUMB_H: f32 = 160.;
 
 #[derive(Default)]
 pub(crate) struct PreviewState {
@@ -138,6 +140,7 @@ impl TerminalView {
         let body = match &p.body {
             Body::Text { lines, .. } => (lines.len() as f32 * LINE_H).min(POPOVER_MAX_H - 64.) + 8.,
             Body::Dir { entries, more } => (entries.len() + usize::from(*more > 0)) as f32 * LINE_H + 8.,
+            Body::Meta if p.kind == Kind::Image => THUMB_H + 12.,
             Body::Meta => 0.,
         };
         (64. + body).min(POPOVER_MAX_H)
@@ -157,7 +160,7 @@ impl TerminalView {
         Some(Bounds::new(point(x, y), gpui::size(w, h)))
     }
 
-    pub(super) fn preview_popover(&self) -> Option<AnyElement> {
+    pub(super) fn preview_popover(&self, window: &mut gpui::Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.pv.data.clone()?;
         let b = self.popover_bounds()?;
         let l = self.layout?;
@@ -207,6 +210,25 @@ impl TerminalView {
                 if *more > 0 {
                     body = body.child(div().h(px(LINE_H)).text_color(rgb(muted)).child(t!("preview-more", n = more.to_string())));
                 }
+            }
+            Body::Meta if p.kind == Kind::Image => {
+                for dropped in crate::images::take_dropped(cx) {
+                    let _ = window.drop_image(dropped);
+                }
+                let weak = cx.entity().downgrade();
+                let waiter: std::rc::Rc<dyn Fn(&mut gpui::App)> = std::rc::Rc::new(move |cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
+                let inner = match crate::images::lookup(cx, &p.path, 480, waiter) {
+                    crate::images::Lookup::Ready(img, (w, h)) => {
+                        let max_w = b.size.width - px(24.);
+                        let scale = (f32::from(max_w) / w.max(1) as f32).min(THUMB_H / h.max(1) as f32).min(1.0);
+                        gpui::img(gpui::ImageSource::Render(img)).w(px(w as f32 * scale)).h(px(h as f32 * scale)).into_any_element()
+                    }
+                    crate::images::Lookup::Loading => div().text_size(px(11.)).text_color(rgb(muted)).child(t!("note-image-loading")).into_any_element(),
+                    crate::images::Lookup::Failed => div().into_any_element(),
+                };
+                body = body.h(px(THUMB_H + 12.)).items_start().child(inner);
             }
             Body::Meta => {}
         }
