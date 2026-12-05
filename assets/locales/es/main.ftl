@@ -44,3 +44,9 @@ time-days = hace { $n } d
 # Bloques
 block-exit = ✗ exit { $code }
 block-collapsed = ▸ { $lines } líneas plegadas
+
+# Historial
+history-import-title = ¿Importar el historial de tu shell?
+history-import-detail = Se encontró historial de { $shells }. Impórtalo una vez en ballesterm para que ↑ y ⌃R lo encuentren.
+history-import-yes = Importar
+history-import-no = Ahora no

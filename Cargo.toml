@@ -24,6 +24,7 @@ serde_json = "1"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 memchr = "2.8"
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
+bt-history = { path = "crates/bt-history" }
 bt-shell = { path = "crates/bt-shell" }
 bt-term = { path = "crates/bt-term" }
 bt-input = { path = "crates/bt-input" }

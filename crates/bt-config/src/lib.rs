@@ -21,6 +21,8 @@ pub struct Config {
     pub appearance: Appearance,
     pub terminal: Terminal,
     pub shell: Shell,
+    pub input: Input,
+    pub history: History,
     /// `"accion.id" = "cmd-shift-a"`; vacío = atajos por defecto.
     pub keybindings: BTreeMap<String, String>,
 }
@@ -33,6 +35,8 @@ impl Default for Config {
             appearance: Appearance::default(),
             terminal: Terminal::default(),
             shell: Shell::default(),
+            input: Input::default(),
+            history: History::default(),
             keybindings: BTreeMap::new(),
         }
     }
@@ -180,6 +184,44 @@ impl Default for Shell {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputMode {
+    /// Editor de entrada propio (§3.4).
+    Ballesterm,
+    /// Entrada directa al PTY (zle del usuario).
+    Shell,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Input {
+    pub mode: InputMode,
+    pub history_on_up: bool,
+    pub suggestions: bool,
+    pub completions: bool,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self { mode: InputMode::Ballesterm, history_on_up: true, suggestions: true, completions: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct History {
+    pub max_entries: usize,
+    /// Patrones `*glob*` (sin distinguir mayúsculas) de comandos que no se guardan.
+    pub ignore: Vec<String>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self { max_entries: 100_000, ignore: vec!["*password*".into(), "*TOKEN=*".into()] }
+    }
+}
+
 /// `~/Library/Application Support/ballesterm`: sesión, historial y scripts de integración.
 pub fn support_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/ballesterm"))
@@ -242,6 +284,7 @@ impl Config {
         w.left_sidebar_width = w.left_sidebar_width.clamp(120.0, 600.0);
         w.right_sidebar_width = w.right_sidebar_width.clamp(120.0, 800.0);
         self.terminal.scrollback_lines = self.terminal.scrollback_lines.min(MAX_SCROLLBACK);
+        self.history.max_entries = self.history.max_entries.clamp(1_000, 10_000_000);
     }
 
     /// Programa del shell: `None` = `$SHELL` como login shell.
@@ -253,6 +296,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_and_history_sections() {
+        let c = Config::parse("[input]\nmode = \"shell\"\nsuggestions = false\n[history]\nmax_entries = 10\nignore = [\"*x*\"]\n").unwrap();
+        assert_eq!(c.input.mode, InputMode::Shell);
+        assert!(!c.input.suggestions && c.input.history_on_up && c.input.completions);
+        assert_eq!(c.history.max_entries, 1_000);
+        assert_eq!(c.history.ignore, ["*x*"]);
+        assert_eq!(Config::default().input.mode, InputMode::Ballesterm);
+        assert_eq!(Config::default().history.max_entries, 100_000);
+    }
 
     #[test]
     fn empty_is_default() {

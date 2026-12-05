@@ -76,6 +76,12 @@ pub struct TerminalSettings {
     /// Integración con el shell (bloques, §6.6) y carpeta donde se extraen sus scripts.
     pub shell_integration: bool,
     pub support_dir: Option<std::path::PathBuf>,
+    pub history_max_entries: usize,
+    pub history_ignore: Vec<String>,
+    pub input_mode: bt_config::InputMode,
+    pub history_on_up: bool,
+    pub suggestions: bool,
+    pub completions: bool,
 }
 
 impl TerminalSettings {
@@ -103,6 +109,12 @@ impl TerminalSettings {
             shell_args: c.shell.args.clone(),
             shell_integration: c.shell.integration,
             support_dir: bt_config::support_dir(),
+            history_max_entries: c.history.max_entries,
+            history_ignore: c.history.ignore.clone(),
+            input_mode: c.input.mode,
+            history_on_up: c.input.history_on_up,
+            suggestions: c.input.suggestions,
+            completions: c.input.completions,
         }
     }
 }
@@ -433,7 +445,7 @@ impl TerminalView {
                 self.update_blink(window, cx);
                 cx.notify();
             }
-            SessionEvent::ShellMark(m) => self.on_shell_mark(m, cx),
+            SessionEvent::ShellMark(m) => self.on_shell_mark(m, window, cx),
             SessionEvent::Exited(code) => {
                 self.exited = Some(code);
                 cx.emit(TerminalEvent::Exited);

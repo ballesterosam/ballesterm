@@ -9,6 +9,7 @@ publish.workspace = true
 gpui.workspace = true
 bt-term.workspace = true
 bt-shell.workspace = true
+bt-history.workspace = true
 bt-input.workspace = true
 bt-wiki.workspace = true
 bt-config.workspace = true

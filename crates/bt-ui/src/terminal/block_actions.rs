@@ -4,6 +4,8 @@
 use bt_term::alacritty_terminal::grid::{Dimensions, Scroll};
 use bt_term::alacritty_terminal::term::TermMode;
 use bt_term::{Block, BlockId, MarkKind, ShellMark, ShellState};
+use std::time::Duration;
+
 use gpui::{ClipboardItem, Context, Window};
 
 use super::blocks;
@@ -17,7 +19,12 @@ const TO_END: u64 = u64::MAX / 4;
 
 impl TerminalView {
     /// Un cambio de prompt dispara la lectura de la rama git del cwd, fuera del hilo de UI.
-    pub(super) fn on_shell_mark(&mut self, mark: ShellMark, cx: &mut Context<Self>) {
+    pub(super) fn on_shell_mark(&mut self, mark: ShellMark, window: &mut Window, cx: &mut Context<Self>) {
+        match mark.kind {
+            MarkKind::CommandFinished(_) => self.record_history(),
+            MarkKind::PromptStart => self.offer_history_import(window, cx),
+            _ => {}
+        }
         if !matches!(mark.kind, MarkKind::PromptStart) {
             return;
         }
@@ -41,6 +48,57 @@ impl TerminalView {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Guarda el comando recién terminado en el historial (índice en memoria + hilo de SQLite).
+    fn record_history(&mut self) {
+        let Some(b) = self.session.with_blocks(|s| s.last().filter(|b| b.end.is_some()).cloned()) else { return };
+        if b.command.is_empty() {
+            return;
+        }
+        let duration_ms = b.duration.map_or(0, |d| d.as_millis() as i64);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let shell = self.spawn_opts.program.as_deref().or(self.spawn_opts.shell.as_deref()).unwrap_or("");
+        let shell = std::path::Path::new(shell).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        crate::history::global(&self.settings).record(bt_history::Entry {
+            command: b.command,
+            cwd: b.cwd.to_string_lossy().into_owned(),
+            exit_code: b.exit_code,
+            started_at: now - duration_ms,
+            duration_ms,
+            pane_id: self.session.pane_id().to_owned(),
+            shell,
+        });
+    }
+
+    /// Una sola vez por proceso: si hay historiales de otros shells sin importar, pregunta.
+    fn offer_history_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        static CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if CHECKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let history = crate::history::global(&self.settings);
+        cx.spawn_in(window, async move |this, cx| {
+            // El hilo del historial tarda un momento en abrir la base y buscar los ficheros.
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let Some(offer) = history.take_import_offer() else { return };
+            let names: Vec<&str> = offer.iter().map(|(s, _)| s.name()).collect();
+            let (msg, detail) = (bt_i18n::t!("history-import-title"), bt_i18n::t!("history-import-detail", shells = names.join(", ")));
+            let (yes, no) = (bt_i18n::t!("history-import-yes"), bt_i18n::t!("history-import-no"));
+            let answer = this.update_in(cx, |_, window, cx| {
+                window.prompt(gpui::PromptLevel::Info, &msg, Some(&detail), &[yes.as_str(), no.as_str()], cx)
+            });
+            let chosen = match answer {
+                Ok(a) => a.await == Ok(0),
+                Err(_) => false,
+            };
+            if chosen {
+                history.import(offer);
+            } else {
+                history.decline_import();
+            }
         })
         .detach();
     }
