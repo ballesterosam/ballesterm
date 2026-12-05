@@ -1,0 +1,181 @@
+desc = "GitHub CLI"
+arg = "none"
+[options]
+"--version" = "Print version"
+"--help" = "Show help"
+[sub.pr]
+desc = "Pull requests"
+arg = "none"
+[sub.pr.sub.create]
+desc = "Create"
+arg = "none"
+[sub.pr.sub.create.options]
+"--fill" = "Fill from commits"
+"--draft" = "Draft"
+"--title" = "Title"
+"--base" = "Base"
+[sub.pr.sub.list]
+desc = "List"
+arg = "none"
+[sub.pr.sub.view]
+desc = "View"
+arg = "none"
+[sub.pr.sub.view.options]
+"--web" = "Open in browser"
+[sub.pr.sub.checkout]
+desc = "Check out"
+arg = "none"
+[sub.pr.sub.merge]
+desc = "Merge"
+arg = "none"
+[sub.pr.sub.merge.options]
+"--squash" = "Squash"
+"--rebase" = "Rebase"
+"--auto" = "Auto"
+[sub.pr.sub.status]
+desc = "Status"
+arg = "none"
+[sub.pr.sub.diff]
+desc = "Diff"
+arg = "none"
+[sub.pr.sub.checks]
+desc = "CI checks"
+arg = "none"
+[sub.pr.sub.close]
+desc = "Close"
+arg = "none"
+[sub.pr.sub.review]
+desc = "Review"
+arg = "none"
+[sub.pr.sub.review.options]
+"--approve" = "Approve"
+"--comment" = "Comment"
+[sub.issue]
+desc = "Issues"
+arg = "none"
+[sub.issue.sub.create]
+desc = "Create"
+arg = "none"
+[sub.issue.sub.create.options]
+"--title" = "Title"
+"--body" = "Body"
+[sub.issue.sub.list]
+desc = "List"
+arg = "none"
+[sub.issue.sub.view]
+desc = "View"
+arg = "none"
+[sub.issue.sub.view.options]
+"--web" = "Open in browser"
+[sub.issue.sub.close]
+desc = "Close"
+arg = "none"
+[sub.issue.sub.comment]
+desc = "Comment"
+arg = "none"
+[sub.repo]
+desc = "Repositories"
+arg = "none"
+[sub.repo.sub.clone]
+desc = "Clone"
+arg = "none"
+[sub.repo.sub.create]
+desc = "Create"
+arg = "none"
+[sub.repo.sub.create.options]
+"--public" = "Public"
+"--private" = "Private"
+[sub.repo.sub.view]
+desc = "View"
+arg = "none"
+[sub.repo.sub.view.options]
+"--web" = "Open in browser"
+[sub.repo.sub.fork]
+desc = "Fork"
+arg = "none"
+[sub.run]
+desc = "Workflow runs"
+arg = "none"
+[sub.run.sub.list]
+desc = "List"
+arg = "none"
+[sub.run.sub.view]
+desc = "View"
+arg = "none"
+[sub.run.sub.view.options]
+"--log" = "Logs"
+[sub.run.sub.watch]
+desc = "Watch"
+arg = "none"
+[sub.run.sub.rerun]
+desc = "Re-run"
+arg = "none"
+[sub.workflow]
+desc = "Workflows"
+arg = "none"
+[sub.workflow.sub.list]
+desc = "List"
+arg = "none"
+[sub.workflow.sub.run]
+desc = "Run"
+arg = "none"
+[sub.workflow.sub.view]
+desc = "View"
+arg = "none"
+[sub.release]
+desc = "Releases"
+arg = "none"
+[sub.release.sub.create]
+desc = "Create"
+arg = "paths"
+[sub.release.sub.list]
+desc = "List"
+arg = "none"
+[sub.release.sub.view]
+desc = "View"
+arg = "none"
+[sub.release.sub.download]
+desc = "Download"
+arg = "none"
+[sub.auth]
+desc = "Authentication"
+arg = "none"
+[sub.auth.sub.login]
+desc = "Log in"
+arg = "none"
+[sub.auth.sub.status]
+desc = "Status"
+arg = "none"
+[sub.auth.sub.logout]
+desc = "Log out"
+arg = "none"
+[sub.auth.sub.token]
+desc = "Print token"
+arg = "none"
+[sub.api]
+desc = "API request"
+arg = "none"
+[sub.api.options]
+"--method" = "HTTP method"
+"--jq" = "jq filter"
+[sub.browse]
+desc = "Open in browser"
+arg = "none"
+[sub.gist]
+desc = "Gists"
+arg = "none"
+[sub.gist.sub.create]
+desc = "Create"
+arg = "paths"
+[sub.gist.sub.list]
+desc = "List"
+arg = "none"
+[sub.config]
+desc = "Configuration"
+arg = "none"
+[sub.alias]
+desc = "Aliases"
+arg = "none"
+[sub.extension]
+desc = "Extensions"
+arg = "none"

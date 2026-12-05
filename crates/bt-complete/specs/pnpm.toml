@@ -1,0 +1,58 @@
+desc = "Fast, disk-efficient package manager"
+arg = "none"
+[options]
+"--version" = "Print version"
+"--help" = "Show help"
+[sub.install]
+desc = "Install dependencies"
+arg = "none"
+[sub.install.options]
+"--save-dev" = "Dev dependency"
+"--global" = "Global"
+"--force" = "Force"
+[sub.run]
+desc = "Run a script"
+arg = "script"
+[sub.test]
+desc = "Run tests"
+arg = "none"
+[sub.start]
+desc = "Start the app"
+arg = "none"
+[sub.build]
+desc = "Build"
+arg = "none"
+[sub.init]
+desc = "Create package.json"
+arg = "none"
+[sub.init.options]
+"-y" = "Defaults"
+[sub.add]
+desc = "Add/remove packages"
+arg = "none"
+[sub.update]
+desc = "Update packages"
+arg = "none"
+[sub.publish]
+desc = "Publish"
+arg = "none"
+[sub.list]
+desc = "List packages"
+arg = "none"
+[sub.exec]
+desc = "Run a binary"
+arg = "paths"
+[sub.audit]
+desc = "Audit dependencies"
+arg = "none"
+[sub.audit.options]
+"--fix" = "Fix"
+[sub.outdated]
+desc = "Outdated packages"
+arg = "none"
+[sub.link]
+desc = "Link a package"
+arg = "none"
+[sub.cache]
+desc = "Manage cache"
+arg = "none"

@@ -10,6 +10,7 @@ gpui.workspace = true
 bt-term.workspace = true
 bt-shell.workspace = true
 bt-history.workspace = true
+bt-complete.workspace = true
 nucleo-matcher.workspace = true
 unicode-width.workspace = true
 bt-input.workspace = true

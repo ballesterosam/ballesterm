@@ -1,0 +1,80 @@
+desc = "Homebrew package manager"
+arg = "none"
+[options]
+"--version" = "Print version"
+"--help" = "Show help"
+[sub.install]
+desc = "Install a formula"
+arg = "none"
+[sub.install.options]
+"--cask" = "Cask"
+"--force" = "Force"
+[sub.uninstall]
+desc = "Uninstall"
+arg = "none"
+[sub.uninstall.options]
+"--cask" = "Cask"
+"--force" = "Force"
+[sub.update]
+desc = "Update Homebrew"
+arg = "none"
+[sub.upgrade]
+desc = "Upgrade packages"
+arg = "none"
+[sub.upgrade.options]
+"--cask" = "Cask"
+"--greedy" = "Greedy"
+[sub.search]
+desc = "Search"
+arg = "none"
+[sub.search.options]
+"--cask" = "Cask"
+[sub.info]
+desc = "Show info"
+arg = "none"
+[sub.list]
+desc = "List installed"
+arg = "none"
+[sub.list.options]
+"--cask" = "Casks"
+"--versions" = "Versions"
+[sub.outdated]
+desc = "Outdated packages"
+arg = "none"
+[sub.cleanup]
+desc = "Remove old versions"
+arg = "none"
+[sub.cleanup.options]
+"-n" = "Dry run"
+"--prune" = "Prune"
+[sub.doctor]
+desc = "Diagnose"
+arg = "none"
+[sub.services]
+desc = "Manage services"
+arg = "none"
+[sub.services.sub.list]
+desc = "List"
+[sub.services.sub.start]
+desc = "Start"
+[sub.services.sub.stop]
+desc = "Stop"
+[sub.services.sub.restart]
+desc = "Restart"
+[sub.tap]
+desc = "Add a tap"
+arg = "none"
+[sub.untap]
+desc = "Remove a tap"
+arg = "none"
+[sub.deps]
+desc = "Show dependencies"
+arg = "none"
+[sub.deps.options]
+"--tree" = "Tree"
+[sub.pin]
+desc = "Pin a formula"
+arg = "none"
+[sub.bundle]
+desc = "Brewfile"
+arg = "none"

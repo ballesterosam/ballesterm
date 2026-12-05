@@ -1,0 +1,117 @@
+desc = "Kubernetes CLI"
+arg = "none"
+[options]
+"--namespace" = "Namespace"
+"-n" = "Namespace"
+"--context" = "Context"
+"--help" = "Show help"
+[flags]
+"-n" = "none"
+"--namespace" = "none"
+"--context" = "none"
+[sub.get]
+desc = "Display resources"
+arg = "none"
+[sub.get.options]
+"-o" = "Output format"
+"-A" = "All namespaces"
+"-w" = "Watch"
+"-l" = "Selector"
+[sub.describe]
+desc = "Show details"
+arg = "none"
+[sub.apply]
+desc = "Apply a configuration"
+arg = "paths"
+[sub.apply.options]
+"-k" = "Kustomize"
+"--dry-run" = "Dry run"
+[sub.apply.flags]
+"-f" = "paths"
+[sub.delete]
+desc = "Delete resources"
+arg = "paths"
+[sub.delete.options]
+"--force" = "Force"
+[sub.delete.flags]
+"-f" = "paths"
+[sub.logs]
+desc = "Print logs"
+arg = "none"
+[sub.logs.options]
+"-f" = "Follow"
+"--tail" = "Last lines"
+"-c" = "Container"
+"--previous" = "Previous"
+[sub.exec]
+desc = "Run in a container"
+arg = "none"
+[sub.exec.options]
+"-it" = "Interactive TTY"
+"-c" = "Container"
+[sub.port-forward]
+desc = "Forward ports"
+arg = "none"
+[sub.create]
+desc = "Create a resource"
+arg = "paths"
+[sub.create.flags]
+"-f" = "paths"
+[sub.edit]
+desc = "Edit a resource"
+arg = "none"
+[sub.scale]
+desc = "Scale"
+arg = "none"
+[sub.scale.options]
+"--replicas" = "Replicas"
+[sub.rollout]
+desc = "Manage rollouts"
+arg = "none"
+[sub.rollout.sub.status]
+desc = "Status"
+[sub.rollout.sub.restart]
+desc = "Restart"
+[sub.rollout.sub.undo]
+desc = "Undo"
+[sub.rollout.sub.history]
+desc = "History"
+[sub.config]
+desc = "Kubeconfig"
+arg = "none"
+[sub.config.sub.get-contexts]
+desc = "List contexts"
+[sub.config.sub.use-context]
+desc = "Switch context"
+[sub.config.sub.current-context]
+desc = "Current context"
+[sub.config.sub.set-context]
+desc = "Set context"
+[sub.top]
+desc = "Resource usage"
+arg = "none"
+[sub.cp]
+desc = "Copy files"
+arg = "paths"
+[sub.label]
+desc = "Update labels"
+arg = "none"
+[sub.annotate]
+desc = "Update annotations"
+arg = "none"
+[sub.patch]
+desc = "Patch a resource"
+arg = "none"
+[sub.run]
+desc = "Run a pod"
+arg = "none"
+[sub.run.options]
+"--image" = "Image"
+"--rm" = "Remove on exit"
+"-it" = "Interactive TTY"
+[sub.version]
+desc = "Print version"
+arg = "none"
+[sub.cluster-info]
+desc = "Cluster endpoints"
+arg = "none"

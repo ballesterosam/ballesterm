@@ -1,0 +1,265 @@
+desc = "Distributed version control"
+arg = "paths"
+[options]
+"--version" = "Print version"
+"--help" = "Show help"
+"-C" = "Run in another directory"
+[sub.add]
+desc = "Stage changes"
+arg = "paths"
+[sub.add.options]
+"-A" = "All"
+"-p" = "Interactive patch"
+"-u" = "Tracked only"
+"--dry-run" = "Show only"
+[sub.branch]
+desc = "List or manage branches"
+arg = "git-ref"
+[sub.branch.options]
+"-d" = "Delete"
+"-D" = "Force delete"
+"-m" = "Rename"
+"-a" = "All"
+"-r" = "Remote"
+"-v" = "Verbose"
+[sub.checkout]
+desc = "Switch branches or restore files"
+arg = "git-ref"
+[sub.checkout.options]
+"-b" = "New branch"
+"-B" = "Reset branch"
+"--" = "Paths follow"
+[sub.switch]
+desc = "Switch branches"
+arg = "git-ref"
+[sub.switch.options]
+"-c" = "Create"
+"-C" = "Force create"
+"--detach" = "Detach HEAD"
+[sub.clone]
+desc = "Clone a repository"
+arg = "paths"
+[sub.clone.options]
+"--depth" = "Shallow"
+"--branch" = "Branch"
+"--recursive" = "Submodules"
+[sub.commit]
+desc = "Record changes"
+arg = "paths"
+[sub.commit.options]
+"-m" = "Message"
+"-a" = "All tracked"
+"--amend" = "Amend last"
+"--no-verify" = "Skip hooks"
+"-v" = "Show diff"
+[sub.diff]
+desc = "Show changes"
+arg = "git-ref"
+[sub.diff.options]
+"--staged" = "Staged"
+"--stat" = "Summary"
+"--name-only" = "Names only"
+[sub.fetch]
+desc = "Download objects and refs"
+arg = "git-ref"
+[sub.fetch.options]
+"--all" = "All remotes"
+"--prune" = "Prune"
+"--tags" = "Tags"
+[sub.init]
+desc = "Create a repository"
+arg = "dirs"
+[sub.init.options]
+"--bare" = "Bare"
+[sub.log]
+desc = "Show history"
+arg = "git-ref"
+[sub.log.options]
+"--oneline" = "One line"
+"--graph" = "Graph"
+"-p" = "Patches"
+"--stat" = "Summary"
+"-n" = "Limit"
+[sub.merge]
+desc = "Join histories"
+arg = "git-ref"
+[sub.merge.options]
+"--no-ff" = "No fast-forward"
+"--squash" = "Squash"
+"--abort" = "Abort"
+[sub.pull]
+desc = "Fetch and integrate"
+arg = "git-ref"
+[sub.pull.options]
+"--rebase" = "Rebase"
+"--ff-only" = "Fast-forward only"
+[sub.push]
+desc = "Upload refs"
+arg = "git-ref"
+[sub.push.options]
+"-u" = "Set upstream"
+"--force-with-lease" = "Safe force"
+"--tags" = "Tags"
+"--delete" = "Delete ref"
+[sub.rebase]
+desc = "Reapply commits"
+arg = "git-ref"
+[sub.rebase.options]
+"-i" = "Interactive"
+"--continue" = "Continue"
+"--abort" = "Abort"
+"--onto" = "Onto"
+[sub.reset]
+desc = "Move HEAD"
+arg = "git-ref"
+[sub.reset.options]
+"--soft" = "Keep index"
+"--mixed" = "Keep tree"
+"--hard" = "Discard all"
+[sub.restore]
+desc = "Restore files"
+arg = "paths"
+[sub.restore.options]
+"--staged" = "Unstage"
+"--source" = "From commit"
+[sub.revert]
+desc = "Undo a commit"
+arg = "git-ref"
+[sub.revert.options]
+"--no-commit" = "No commit"
+"--continue" = "Continue"
+"--abort" = "Abort"
+[sub.show]
+desc = "Show an object"
+arg = "git-ref"
+[sub.show.options]
+"--stat" = "Summary"
+"--name-only" = "Names only"
+[sub.stash]
+desc = "Stash changes"
+arg = "none"
+[sub.stash.sub.push]
+desc = "Save"
+arg = "paths"
+[sub.stash.sub.push.options]
+"-m" = "Message"
+"-u" = "Untracked"
+[sub.stash.sub.pop]
+desc = "Apply and drop"
+[sub.stash.sub.apply]
+desc = "Apply"
+[sub.stash.sub.list]
+desc = "List"
+[sub.stash.sub.drop]
+desc = "Drop"
+[sub.status]
+desc = "Show state"
+arg = "paths"
+[sub.status.options]
+"-s" = "Short"
+"-b" = "Branch"
+"--porcelain" = "Machine readable"
+[sub.tag]
+desc = "Manage tags"
+arg = "git-ref"
+[sub.tag.options]
+"-a" = "Annotated"
+"-d" = "Delete"
+"-l" = "List"
+"-m" = "Message"
+[sub.remote]
+desc = "Manage remotes"
+arg = "none"
+[sub.remote.sub.add]
+desc = "Add"
+[sub.remote.sub.remove]
+desc = "Remove"
+[sub.remote.sub.rename]
+desc = "Rename"
+[sub.remote.sub.show]
+desc = "Show"
+[sub.remote.sub.-v]
+desc = "Verbose"
+[sub.cherry-pick]
+desc = "Apply commits"
+arg = "git-ref"
+[sub.cherry-pick.options]
+"--continue" = "Continue"
+"--abort" = "Abort"
+"-x" = "Record source"
+[sub.blame]
+desc = "Annotate lines"
+arg = "paths"
+[sub.blame.options]
+"-L" = "Line range"
+[sub.clean]
+desc = "Remove untracked"
+arg = "paths"
+[sub.clean.options]
+"-f" = "Force"
+"-d" = "Directories"
+"-n" = "Dry run"
+"-x" = "Ignored too"
+[sub.worktree]
+desc = "Manage worktrees"
+arg = "none"
+[sub.worktree.sub.add]
+desc = "Add"
+arg = "paths"
+[sub.worktree.sub.list]
+desc = "List"
+[sub.worktree.sub.remove]
+desc = "Remove"
+arg = "paths"
+[sub.worktree.sub.prune]
+desc = "Prune"
+[sub.bisect]
+desc = "Binary search"
+arg = "none"
+[sub.bisect.sub.start]
+desc = "Start"
+[sub.bisect.sub.good]
+desc = "Good"
+[sub.bisect.sub.bad]
+desc = "Bad"
+[sub.bisect.sub.reset]
+desc = "Finish"
+[sub.config]
+desc = "Get and set options"
+arg = "none"
+[sub.config.options]
+"--global" = "User level"
+"--list" = "List"
+"--unset" = "Remove"
+[sub.submodule]
+desc = "Manage submodules"
+arg = "none"
+[sub.submodule.sub.update]
+desc = "Update"
+[sub.submodule.sub.update.options]
+"--init" = "Init"
+"--recursive" = "Recursive"
+[sub.submodule.sub.add]
+desc = "Add"
+arg = "paths"
+[sub.submodule.sub.status]
+desc = "Status"
+[sub.reflog]
+desc = "Reference log"
+arg = "none"
+[sub.grep]
+desc = "Search tracked files"
+arg = "paths"
+[sub.grep.options]
+"-n" = "Line numbers"
+"-i" = "Ignore case"
+[sub.mv]
+desc = "Move a file"
+arg = "paths"
+[sub.rm]
+desc = "Remove files"
+arg = "paths"
+[sub.rm.options]
+"--cached" = "Index only"
+"-r" = "Recursive"
+"-f" = "Force"

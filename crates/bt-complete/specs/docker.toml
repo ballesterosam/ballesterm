@@ -1,0 +1,155 @@
+desc = "Container platform"
+arg = "none"
+[options]
+"--version" = "Print version"
+"--help" = "Show help"
+[sub.run]
+desc = "Run a container"
+arg = "none"
+[sub.run.options]
+"-it" = "Interactive TTY"
+"-d" = "Detached"
+"--rm" = "Remove on exit"
+"-p" = "Publish port"
+"-v" = "Mount volume"
+"-e" = "Env var"
+"--name" = "Name"
+"--network" = "Network"
+[sub.build]
+desc = "Build an image"
+arg = "dirs"
+[sub.build.options]
+"-t" = "Tag"
+"-f" = "Dockerfile"
+"--no-cache" = "No cache"
+"--platform" = "Platform"
+[sub.ps]
+desc = "List containers"
+arg = "none"
+[sub.ps.options]
+"-a" = "All"
+"-q" = "IDs only"
+[sub.images]
+desc = "List images"
+arg = "none"
+[sub.images.options]
+"-a" = "All"
+[sub.pull]
+desc = "Pull an image"
+arg = "none"
+[sub.push]
+desc = "Push an image"
+arg = "none"
+[sub.exec]
+desc = "Run in a container"
+arg = "none"
+[sub.exec.options]
+"-it" = "Interactive TTY"
+"-e" = "Env var"
+"-w" = "Workdir"
+[sub.logs]
+desc = "Container logs"
+arg = "none"
+[sub.logs.options]
+"-f" = "Follow"
+"--tail" = "Last lines"
+[sub.stop]
+desc = "Stop containers"
+arg = "none"
+[sub.start]
+desc = "Start containers"
+arg = "none"
+[sub.restart]
+desc = "Restart containers"
+arg = "none"
+[sub.rm]
+desc = "Remove containers"
+arg = "none"
+[sub.rm.options]
+"-f" = "Force"
+"-v" = "Volumes"
+[sub.rmi]
+desc = "Remove images"
+arg = "none"
+[sub.rmi.options]
+"-f" = "Force"
+[sub.inspect]
+desc = "Inspect an object"
+arg = "none"
+[sub.network]
+desc = "Manage networks"
+arg = "none"
+[sub.network.sub.ls]
+desc = "List"
+[sub.network.sub.create]
+desc = "Create"
+[sub.network.sub.rm]
+desc = "Remove"
+[sub.network.sub.inspect]
+desc = "Inspect"
+[sub.volume]
+desc = "Manage volumes"
+arg = "none"
+[sub.volume.sub.ls]
+desc = "List"
+[sub.volume.sub.create]
+desc = "Create"
+[sub.volume.sub.rm]
+desc = "Remove"
+[sub.volume.sub.prune]
+desc = "Prune"
+[sub.system]
+desc = "Manage Docker"
+arg = "none"
+[sub.system.sub.prune]
+desc = "Prune"
+[sub.system.sub.prune.options]
+"-a" = "All"
+"--volumes" = "Volumes"
+[sub.system.sub.df]
+desc = "Disk usage"
+[sub.compose]
+desc = "Multi-container apps"
+arg = "none"
+[sub.compose.options]
+"-f" = "Compose file"
+[sub.compose.sub.up]
+desc = "Start"
+arg = "none"
+[sub.compose.sub.up.options]
+"-d" = "Detached"
+"--build" = "Build"
+[sub.compose.sub.down]
+desc = "Stop and remove"
+arg = "none"
+[sub.compose.sub.down.options]
+"-v" = "Volumes"
+[sub.compose.sub.ps]
+desc = "List"
+arg = "none"
+[sub.compose.sub.logs]
+desc = "Logs"
+arg = "none"
+[sub.compose.sub.logs.options]
+"-f" = "Follow"
+[sub.compose.sub.build]
+desc = "Build"
+arg = "none"
+[sub.compose.sub.restart]
+desc = "Restart"
+arg = "none"
+[sub.compose.sub.exec]
+desc = "Run in a service"
+arg = "none"
+[sub.compose.sub.pull]
+desc = "Pull"
+arg = "none"
+[sub.login]
+desc = "Log in to a registry"
+arg = "none"
+[sub.tag]
+desc = "Tag an image"
+arg = "none"
+[sub.cp]
+desc = "Copy files"
+arg = "paths"

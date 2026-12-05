@@ -714,6 +714,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-complete"
+version = "0.0.1"
+dependencies = [
+ "nucleo-matcher",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+ "tracing",
+]
+
+[[package]]
 name = "bt-config"
 version = "0.0.1"
 dependencies = [
@@ -770,6 +781,7 @@ dependencies = [
 name = "bt-ui"
 version = "0.0.1"
 dependencies = [
+ "bt-complete",
  "bt-config",
  "bt-history",
  "bt-i18n",

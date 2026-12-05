@@ -55,3 +55,4 @@ history-import-no = Not now
 history-search-title = Search history
 history-search-empty = No matches
 history-search-hint = ↑↓ choose · ⏎ insert · esc close
+complete-hint = Tab/⇧Tab/↑↓ choose · ⏎ insert · esc close

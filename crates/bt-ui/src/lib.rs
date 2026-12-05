@@ -1,5 +1,6 @@
 //! Capa de vistas GPUI. Es el único crate (junto al binario) que depende de GPUI (§6.2).
 
+pub mod complete;
 pub mod history;
 pub mod keymap;
 pub mod markdown;

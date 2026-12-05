@@ -1,0 +1,118 @@
+desc = "Rust package manager"
+arg = "none"
+[options]
+"--version" = "Print version"
+"--help" = "Show help"
+[sub.build]
+desc = "Compile"
+arg = "none"
+[sub.build.options]
+"--release" = "Optimized"
+"-p" = "Package"
+"--workspace" = "Workspace"
+"--all-features" = "All features"
+[sub.build.flags]
+"--bin" = "cargo-target"
+"--example" = "cargo-target"
+"-p" = "none"
+[sub.run]
+desc = "Run a binary"
+arg = "none"
+[sub.run.options]
+"--release" = "Optimized"
+"-p" = "Package"
+[sub.run.flags]
+"--bin" = "cargo-target"
+"--example" = "cargo-target"
+[sub.test]
+desc = "Run tests"
+arg = "none"
+[sub.test.options]
+"--release" = "Optimized"
+"--workspace" = "Workspace"
+"--no-run" = "Compile only"
+"--doc" = "Doc tests"
+[sub.test.flags]
+"--test" = "cargo-target"
+"--bin" = "cargo-target"
+"--example" = "cargo-target"
+[sub.check]
+desc = "Type-check"
+arg = "none"
+[sub.check.options]
+"--workspace" = "Workspace"
+"--all-targets" = "All targets"
+[sub.check.flags]
+"--bin" = "cargo-target"
+"--example" = "cargo-target"
+[sub.bench]
+desc = "Benchmarks"
+arg = "none"
+[sub.bench.flags]
+"--bench" = "cargo-target"
+[sub.clippy]
+desc = "Lints"
+arg = "none"
+[sub.clippy.options]
+"--workspace" = "Workspace"
+"--fix" = "Apply fixes"
+[sub.fmt]
+desc = "Format"
+arg = "none"
+[sub.fmt.options]
+"--check" = "Check only"
+"--all" = "Workspace"
+[sub.doc]
+desc = "Build docs"
+arg = "none"
+[sub.doc.options]
+"--open" = "Open"
+"--no-deps" = "No dependencies"
+[sub.add]
+desc = "Add a dependency"
+arg = "none"
+[sub.add.options]
+"--dev" = "Dev"
+"--features" = "Features"
+[sub.remove]
+desc = "Remove a dependency"
+arg = "none"
+[sub.update]
+desc = "Update lockfile"
+arg = "none"
+[sub.clean]
+desc = "Remove target"
+arg = "none"
+[sub.clean.options]
+"--release" = "Release only"
+[sub.new]
+desc = "New package"
+arg = "dirs"
+[sub.new.options]
+"--lib" = "Library"
+"--bin" = "Binary"
+[sub.init]
+desc = "Init package"
+arg = "dirs"
+[sub.init.options]
+"--lib" = "Library"
+[sub.install]
+desc = "Install a binary"
+arg = "none"
+[sub.install.options]
+"--path" = "From path"
+"--locked" = "Locked"
+[sub.publish]
+desc = "Publish"
+arg = "none"
+[sub.publish.options]
+"--dry-run" = "Dry run"
+[sub.tree]
+desc = "Dependency tree"
+arg = "none"
+[sub.metadata]
+desc = "Metadata"
+arg = "none"
+[sub.fix]
+desc = "Apply lint fixes"
+arg = "none"

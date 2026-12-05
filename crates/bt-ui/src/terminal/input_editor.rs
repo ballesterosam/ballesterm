@@ -149,6 +149,17 @@ pub(crate) struct EditorState {
     pub cursor_cell: Option<(usize, usize)>,
     /// Posición (fila, columna) del cursor del PTY tras el prompt, fijada mientras el editor está activo.
     pub anchor: Option<(usize, usize)>,
+    /// Menú de Tab abierto.
+    pub menu: Option<Menu>,
+    /// Identificador de la última petición de completado (descarta respuestas tardías).
+    pub complete_req: u64,
+}
+
+/// Menú de candidatos del completado.
+pub(crate) struct Menu {
+    pub items: Vec<bt_complete::Candidate>,
+    pub selected: usize,
+    pub replace: std::ops::Range<usize>,
 }
 
 impl TerminalView {
@@ -182,6 +193,8 @@ impl TerminalView {
 
     /// Tras cualquier cambio del texto: fantasma, hueco en pantalla y repintado.
     pub(super) fn editor_changed(&mut self, cx: &mut Context<Self>) {
+        self.ed.menu = None;
+        self.ed.complete_req += 1;
         self.recompute_ghost();
         self.reserve_rows();
         self.scroll_to_bottom(cx);
@@ -254,7 +267,30 @@ impl TerminalView {
         let k = &ev.keystroke;
         let m = keys::Mods { shift: k.modifiers.shift, alt: k.modifiers.alt, control: k.modifiers.control, platform: k.modifiers.platform };
         let meta = m.alt && keys::alt_is_meta(self.settings.option_as_alt);
-        let Some(op) = map_key(&k.key, m, meta) else { return false };
+        if self.ed.menu.is_some() {
+            match (k.key.as_str(), m.shift, m.control) {
+                ("tab", false, _) | ("down", _, _) | ("n", _, true) => self.menu_move(1, cx),
+                ("tab", true, _) | ("up", _, _) | ("p", _, true) => self.menu_move(-1, cx),
+                ("enter", false, _) => self.menu_accept(cx),
+                ("escape", _, _) => {
+                    self.ed.menu = None;
+                    cx.notify();
+                }
+                _ => {
+                    self.ed.menu = None;
+                    cx.notify();
+                    if k.key != "enter" || m.shift {
+                        return self.editor_key_inner(&k.key, m, meta, cx);
+                    }
+                }
+            }
+            return true;
+        }
+        self.editor_key_inner(&k.key, m, meta, cx)
+    }
+
+    fn editor_key_inner(&mut self, key: &str, m: keys::Mods, meta: bool, cx: &mut Context<Self>) -> bool {
+        let Some(op) = map_key(key, m, meta) else { return false };
         use EdKey::*;
         let ed = &mut self.ed.editor;
         match op {
@@ -493,8 +529,124 @@ impl TerminalView {
         )
     }
 
-    pub(super) fn editor_tab(&mut self, _cx: &mut Context<Self>) -> bool {
+    fn menu_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(m) = &mut self.ed.menu {
+            let n = m.items.len() as isize;
+            m.selected = (m.selected as isize + delta).rem_euclid(n.max(1)) as usize;
+            cx.notify();
+        }
+    }
+
+    fn menu_accept(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = self.ed.menu.take() else { return };
+        if let Some(c) = m.items.get(m.selected) {
+            self.apply_candidate(m.replace, c.clone(), cx);
+        }
+    }
+
+    /// Sustituye el token por el candidato (con un espacio detrás salvo en directorios y comillas abiertas).
+    fn apply_candidate(&mut self, range: std::ops::Range<usize>, c: bt_complete::Candidate, cx: &mut Context<Self>) {
+        let mut text = c.insert;
+        if !matches!(c.kind, bt_complete::Kind::Dir) && !text.ends_with('/') {
+            text.push(' ');
+        }
+        self.ed.editor.buffer_mut().replace(Some(range), &text);
+        self.editor_changed(cx);
+    }
+
+    /// Tab: pide candidatos en segundo plano (sin E/S en el hilo de UI). Con un solo candidato lo
+    /// inserta; con varios, inserta el prefijo común y abre el menú.
+    pub(super) fn editor_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.settings.completions {
+            return true;
+        }
+        let line = self.ed.editor.text().to_owned();
+        let cursor = self.ed.editor.cursor();
+        let cwd = self.session.with_blocks(|s| s.cwd().to_path_buf());
+        let cwd = if cwd.as_os_str().is_empty() { std::env::current_dir().unwrap_or_default() } else { cwd };
+        let aliases = self.session.with_blocks(|s| s.aliases().to_vec());
+        let env = bt_complete::Env::from_process(cwd, aliases);
+        let engine = crate::complete::global();
+        self.ed.complete_req += 1;
+        let req = self.ed.complete_req;
+        cx.spawn(async move |this, cx| {
+            let (l, c) = (line.clone(), cursor);
+            let result = cx.background_executor().spawn(async move { engine.complete(&l, c, &env) }).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.ed.complete_req != req || v.ed.editor.text() != line || v.ed.editor.cursor() != cursor {
+                    return; // el usuario siguió escribiendo
+                }
+                v.apply_completion(result, cx);
+            });
+        })
+        .detach();
         true
+    }
+
+    fn apply_completion(&mut self, result: bt_complete::Completion, cx: &mut Context<Self>) {
+        match result.items.len() {
+            0 => {}
+            1 => {
+                let c = result.items.into_iter().next().unwrap();
+                self.apply_candidate(result.replace, c, cx);
+            }
+            _ => {
+                let prefix = result.common_prefix();
+                let raw = self.ed.editor.text()[result.replace.clone()].to_owned();
+                let mut replace = result.replace;
+                let mut grew = false;
+                if prefix.len() > raw.len() && prefix.to_lowercase().starts_with(&raw.to_lowercase()) {
+                    self.ed.editor.buffer_mut().replace(Some(replace.clone()), &prefix);
+                    replace.end = replace.start + prefix.len();
+                    grew = true;
+                }
+                if grew {
+                    self.editor_changed(cx);
+                }
+                self.ed.menu = Some(Menu { items: result.items, selected: 0, replace });
+                cx.notify();
+            }
+        }
+    }
+
+    /// Menú de candidatos del completado, junto al borde inferior del panel.
+    pub(super) fn completion_menu(&self) -> Option<AnyElement> {
+        let m = self.ed.menu.as_ref()?;
+        let t = &self.theme;
+        const VISIBLE: usize = 10;
+        let first = m.selected.saturating_sub(VISIBLE - 1).min(m.items.len().saturating_sub(VISIBLE));
+        let mut list = div().flex().flex_col();
+        for (i, c) in m.items.iter().enumerate().skip(first).take(VISIBLE) {
+            list = list.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .px_2()
+                    .rounded_sm()
+                    .when(i == m.selected, |d| d.bg(rgb(t.surface_hover)))
+                    .child(div().w(px(14.)).text_color(rgb(t.accent)).child(c.kind.icon()))
+                    .child(div().min_w(px(160.)).text_color(rgb(t.fg)).child(c.display.clone()))
+                    .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_color(rgb(t.muted)).child(c.desc.clone().unwrap_or_default())),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .bottom_2()
+                .left_2()
+                .max_w(px(640.))
+                .p_1()
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(t.border))
+                .bg(rgb(t.surface))
+                .text_size(px(self.settings.font_size))
+                .child(list)
+                .child(div().px_2().text_size(px(11.)).text_color(rgb(t.muted)).child(bt_i18n::t!("complete-hint")))
+                .into_any_element(),
+        )
     }
 
     /// ⌘⇧I: alterna entre el editor propio y la entrada directa al shell en este panel.
@@ -511,6 +663,9 @@ impl TerminalView {
     pub(super) fn editor_on_mark(&mut self, kind: &bt_term::MarkKind, cx: &mut Context<Self>) {
         match kind {
             bt_term::MarkKind::CommandStart => {
+                if self.settings.completions {
+                    crate::complete::warm_once();
+                }
                 self.ed.hold = false;
                 self.ed.editor.take();
                 self.ed.ghost = None;

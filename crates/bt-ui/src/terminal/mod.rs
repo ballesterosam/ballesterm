@@ -1270,6 +1270,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::toggle_input_mode))
             .child(TerminalElement::new(cx.entity()))
             .children(self.search_popover())
+            .children(self.completion_menu())
             .when_some(self.exited, |d, code| {
                 let code = code.map_or("?".into(), |c| c.to_string());
                 d.child(
