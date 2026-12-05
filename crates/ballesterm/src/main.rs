@@ -178,6 +178,9 @@ fn main() {
         }
         .expect("no se pudo abrir la ventana");
         cx.activate(true);
+        if !is_bench {
+            bt_ui::a11y::install(cx);
+        }
 
         if let Some(b) = bench {
             bench::run(b, reactor.clone(), window, cx);

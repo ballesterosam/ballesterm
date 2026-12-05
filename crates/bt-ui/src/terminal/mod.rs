@@ -83,6 +83,8 @@ pub struct TerminalSettings {
     pub osc52: bool,
     pub kitty_keyboard: bool,
     pub open_command: String,
+    /// «Reducir movimiento» (§8): sin scroll suave, sin parpadeo del cursor ni destello de campana.
+    pub reduce_motion: bool,
     pub bell: bool,
     pub shell_program: Option<String>,
     pub shell_args: Vec<String>,
@@ -95,6 +97,15 @@ pub struct TerminalSettings {
     pub history_on_up: bool,
     pub suggestions: bool,
     pub completions: bool,
+}
+
+/// `on`/`off` mandan; `system` consulta Ajustes del Sistema (se relee con cada recarga de la configuración).
+pub fn resolve_reduce_motion(setting: bt_config::ReduceMotion) -> bool {
+    match setting {
+        bt_config::ReduceMotion::On => true,
+        bt_config::ReduceMotion::Off => false,
+        bt_config::ReduceMotion::System => bt_platform::accessibility::system_reduce_motion(),
+    }
 }
 
 impl TerminalSettings {
@@ -119,6 +130,7 @@ impl TerminalSettings {
             osc52: c.terminal.osc52_clipboard,
             kitty_keyboard: c.terminal.kitty_keyboard,
             open_command: c.editor.open_command.clone(),
+            reduce_motion: resolve_reduce_motion(c.appearance.reduce_motion),
             bell: c.terminal.bell != "off",
             shell_program: c.shell_program(),
             shell_args: c.shell.args.clone(),
@@ -805,7 +817,7 @@ impl TerminalView {
     /// Arranca o para el timer de parpadeo: solo existe con foco y parpadeo activo (§6.12).
     pub(crate) fn update_blink(&mut self, window: &Window, cx: &mut Context<Self>) {
         let blinking = self.session.term().lock().cursor_style().blinking;
-        let want = blinking && self.focus.is_focused(window) && self.exited.is_none();
+        let want = blinking && !self.settings.reduce_motion && self.focus.is_focused(window) && self.exited.is_none();
         if !want {
             self.blink_task = None;
             self.blink_on = true;
@@ -832,7 +844,7 @@ impl TerminalView {
 
     fn ring_bell(&mut self, cx: &mut Context<Self>) {
         cx.emit(TerminalEvent::Bell);
-        if !self.settings.bell {
+        if !self.settings.bell || self.settings.reduce_motion {
             return;
         }
         self.bell_flash = true;
@@ -1106,6 +1118,31 @@ impl TerminalView {
         }
     }
 
+    /// Texto de las filas visibles (sin espacios finales): lo que lee VoiceOver.
+    pub fn visible_text(&self) -> String {
+        use bt_term::alacritty_terminal::grid::Dimensions;
+        use bt_term::alacritty_terminal::index::Column;
+        use bt_term::alacritty_terminal::term::cell::Flags;
+        let display_offset = self.info.map_or(0, |i| i.display_offset);
+        let term = self.session.term().lock();
+        let mut out = String::new();
+        for row in 0..term.screen_lines() {
+            let line = grid::viewport_point(display_offset, row, 0).line;
+            let grid_row = &term.grid()[line];
+            let start = out.len();
+            for c in 0..term.columns() {
+                let cell = &grid_row[Column(c)];
+                if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    out.push(cell.c);
+                }
+            }
+            out.truncate(start + out[start..].trim_end().len());
+            out.push('\n');
+        }
+        out.truncate(out.trim_end().len());
+        out
+    }
+
     pub(crate) fn cwd_for_preview(&self) -> Option<std::path::PathBuf> {
         self.cwd_path.clone()
     }
@@ -1187,6 +1224,14 @@ impl TerminalView {
             };
             for _ in 0..lines.unsigned_abs() {
                 self.session.write(seq);
+            }
+            return;
+        }
+        if self.settings.reduce_motion {
+            // Sin scroll suave: siempre por líneas enteras (lo que sobra se acumula para el siguiente evento).
+            let lines = self.take_whole_lines(dy_px, lh);
+            if lines != 0 {
+                self.scroll_history(lines as f32 * lh, false, lh, cx);
             }
             return;
         }
@@ -1422,5 +1467,22 @@ impl Render for TerminalView {
                         .child(bt_i18n::t!("process-exited", code = code)),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod reduce_motion_tests {
+    use super::*;
+    use bt_config::ReduceMotion;
+
+    #[test]
+    fn on_and_off_override_the_system() {
+        assert!(resolve_reduce_motion(ReduceMotion::On));
+        assert!(!resolve_reduce_motion(ReduceMotion::Off));
+        let mut c = bt_config::Config::default();
+        c.appearance.reduce_motion = ReduceMotion::On;
+        assert!(TerminalSettings::from_config(&c).reduce_motion);
+        c.appearance.reduce_motion = ReduceMotion::Off;
+        assert!(!TerminalSettings::from_config(&c).reduce_motion);
     }
 }

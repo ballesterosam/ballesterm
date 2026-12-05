@@ -8,3 +8,5 @@ pub mod stats;
 pub mod cli;
 pub mod files;
 pub mod secure_input;
+pub mod accessibility;
+pub mod a11y;

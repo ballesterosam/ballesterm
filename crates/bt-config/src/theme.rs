@@ -51,11 +51,44 @@ pub fn contrast(a: u32, b: u32) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// Acerca `c` a `toward` en pasos del 4 % hasta que el contraste con todos los `against` llegue a
+/// `min`. Si el propio `toward` no llega, devuelve el último intento (el más cercano).
+fn ensure_contrast(c: u32, against: &[u32], min: f32, toward: u32) -> u32 {
+    let ok = |x: u32| against.iter().all(|&a| contrast(x, a) >= min);
+    let mut t = 0.0f32;
+    let mut out = c;
+    while !ok(out) && t < 1.0 {
+        t += 0.04;
+        out = mix(c, toward, t.min(1.0));
+    }
+    out
+}
+
 impl Theme {
     /// Construye un tema a partir de lo imprescindible; el resto se deriva.
     pub fn derived(name: &str, dark: bool, bg: u32, fg: u32, cursor: u32, ansi: [u32; 16]) -> Self {
         let (black, white) = (0x000000, 0xffffff);
         let surface = if dark { mix(bg, black, 0.18) } else { mix(bg, white, 0.35) };
+        // Fondos de hover y de código: si el tinte quita legibilidad al texto, se aclara el tinte.
+        let tinted = |toward: u32, mut tint: f32| {
+            while tint > 0.02 && contrast(fg, mix(bg, toward, tint)) < 4.5 {
+                tint -= 0.01;
+            }
+            if contrast(fg, mix(bg, toward, tint)) >= 4.5 {
+                return mix(bg, toward, tint);
+            }
+            // Ni siquiera un tinte mínimo conserva 4,5:1 (fondo y texto muy justos): se tinta en el
+            // sentido contrario, que aleja el fondo del texto.
+            let away = if luminance(fg) < luminance(bg) { white } else { black };
+            mix(bg, away, 0.3)
+        };
+        let surface_hover = if dark { tinted(white, 0.10) } else { tinted(black, 0.09) };
+        let code_bg = if dark { tinted(black, 0.32) } else { tinted(black, 0.06) };
+        // Accesibilidad (§8): el texto atenuado cumple AA (4,5:1) sobre todas las superficies; los
+        // colores de acento y de estado, 3:1 (componentes de interfaz) sobre el fondo y la superficie.
+        // Solo se corrigen los colores derivados: la paleta ANSI del tema no se toca.
+        let grounds = [bg, surface, surface_hover, code_bg];
+        let ui = |c: u32| ensure_contrast(c, &[bg, surface], 3.0, fg);
         Self {
             name: name.into(),
             dark,
@@ -64,15 +97,15 @@ impl Theme {
             bg,
             cursor,
             selection: ansi[4],
-            accent: ansi[4],
-            error: ansi[1],
-            warning: ansi[3],
-            success: ansi[2],
+            accent: ui(ansi[4]),
+            error: ui(ansi[1]),
+            warning: ui(ansi[3]),
+            success: ui(ansi[2]),
             surface,
-            surface_hover: if dark { mix(bg, white, 0.10) } else { mix(bg, black, 0.09) },
+            surface_hover,
             border: if dark { mix(bg, white, 0.10) } else { mix(bg, black, 0.12) },
-            muted: mix(fg, bg, 0.42),
-            code_bg: if dark { mix(bg, black, 0.32) } else { mix(bg, black, 0.06) },
+            muted: ensure_contrast(mix(fg, bg, 0.42), &grounds, 4.5, fg),
+            code_bg,
         }
     }
 }
@@ -246,6 +279,18 @@ mod tests {
             assert!(c >= 4.5, "{}: texto/fondo {c:.2}:1 < 4.5", t.name);
             let c = contrast(t.fg, t.surface);
             assert!(c >= 4.5, "{}: texto/superficie {c:.2}:1 < 4.5", t.name);
+            // Texto atenuado: AA sobre todas las superficies.
+            for (name, ground) in [("fondo", t.bg), ("superficie", t.surface), ("hover", t.surface_hover), ("código", t.code_bg)] {
+                let c = contrast(t.muted, ground);
+                assert!(c >= 4.5, "{}: atenuado/{name} {c:.2}:1 < 4.5", t.name);
+            }
+            // Acento y estados: 3:1 sobre fondo y superficie.
+            for (name, color) in [("acento", t.accent), ("error", t.error), ("aviso", t.warning), ("éxito", t.success)] {
+                for ground in [t.bg, t.surface] {
+                    let c = contrast(color, ground);
+                    assert!(c >= 3.0, "{}: {name} {c:.2}:1 < 3", t.name);
+                }
+            }
         }
     }
 

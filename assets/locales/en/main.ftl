@@ -279,3 +279,4 @@ preview-more = … and { $n } more
 note-image-loading = Loading image…
 note-image-failed = Could not load the image: { $path }
 note-image-remote = Remote image (not downloaded): { $name }
+a11y-terminal = Terminal: { $title }

@@ -48,3 +48,11 @@ Lo que no cubren los tests automáticos.
 - [ ] `![x](https://…)` muestra «Imagen remota (no se descarga)» y no hay tráfico de red.
 - [ ] Al pasar el ratón sobre la ruta de un PNG en la salida del terminal, el popover enseña una miniatura.
 - [ ] Cambiar el tema o el tamaño de letra con imágenes abiertas no las rompe.
+
+## 7. Accesibilidad (6g)
+
+- [ ] Con «Reducir movimiento» activado en Ajustes del Sistema (reabre la app): el trackpad desplaza por líneas enteras, el cursor no parpadea y la campana no destella. Con `appearance.reduce_motion = "off"` vuelve el scroll suave.
+- [ ] En un tema claro (Catppuccin Latte, Solarized Light) y uno oscuro, el texto atenuado (subtítulos, rutas, atajos) se lee sin esfuerzo y los avisos/éxitos son legibles.
+- [ ] VoiceOver (⌘F5): al enfocar la ventana anuncia «Terminal: …» como área de texto; con VO+↓ lee el contenido visible del terminal (cambiar de pestaña cambia el texto).
+- [ ] Con VoiceOver activo, escribir y que salga salida no bloquea ni cuelga la app (comprobar que el proveedor no entra en conflicto con el dibujado).
+- [ ] Los campos de texto (⌘K, ⌘P, renombrar) muestran el borde de acento al tener el foco.

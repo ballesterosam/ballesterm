@@ -529,6 +529,13 @@ impl Workspace {
         self.tabs.get(self.active).map(Tab::terminal)
     }
 
+    /// `(etiqueta, texto)` de la pestaña activa para VoiceOver: el título y las filas visibles del terminal.
+    pub fn a11y_snapshot(&self, cx: &App) -> Option<(String, String)> {
+        let tab = self.tabs.get(self.active)?;
+        let label = t!("a11y-terminal", title = self.tab_title_at(self.active, cx).to_string());
+        Some((label, tab.terminal().read(cx).visible_text()))
+    }
+
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }
