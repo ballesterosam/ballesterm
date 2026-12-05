@@ -584,6 +584,18 @@ async fn wiki(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, o
         }
     }
     sleep(cx, Duration::from_millis(100)).await;
+    // ⌘K: todas las acciones sin consulta y resultados con consulta; abrir y filtrar es rápido.
+    let mut palette_ms = f64::NAN;
+    for (query, min) in [("", 50usize), ("tab", 3usize), ("nota", 3usize)] {
+        let t = marks::now_ns();
+        let n = window.update(cx, |ws, w, cx| ws.bench_palette(query, w, cx)).unwrap_or(0);
+        let ms = (marks::now_ns() - t) as f64 / 1e6;
+        palette_ms = if palette_ms.is_nan() { ms } else { palette_ms.max(ms) };
+        if n < min {
+            eprintln!("wiki: la paleta con {query:?} devolvió {n} resultados (mínimo {min})");
+            failures += 1;
+        }
+    }
     // Run all: un runbook de tres pasos con el segundo fallando debe parar ahí (si la terminal tiene
     // integración de shell; si no, el aviso «bloqueado» es el comportamiento correcto y no cuenta).
     let runbook = dir.join("runbook.md");
@@ -642,6 +654,7 @@ async fn wiki(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, o
     out.add("autosave_ms", autosave_ms);
     out.add("run_all_ms", run_all_ms);
     out.add("quick_ms", quick_ms);
+    out.add("palette_ms", palette_ms);
     out.add("idle_frames", (f1 - f0) as f64);
     out.add("phys_footprint_mb", footprint as f64 / (1024.0 * 1024.0));
     out.add("threads", threads as f64);

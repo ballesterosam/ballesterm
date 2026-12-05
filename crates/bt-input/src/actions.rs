@@ -59,6 +59,8 @@ pub const ACTIONS: &[ActionDef] = &[
     a("sidebar.wiki", &["cmd-shift-e"]),
     a("wiki.new_note", &["cmd-alt-n"]),
     a("wiki.new_folder", &["cmd-alt-shift-n"]),
+    // Paleta de comandos (§3.11).
+    a("app.palette", &["cmd-k"]),
     a("wiki.open", &["cmd-p"]),
     a("wiki.search", &["cmd-shift-f"]),
     // Sin atajo por defecto: se lanzan desde el panel de Agentes (y la paleta, en la fase 5).

@@ -20,3 +20,12 @@ Lo que no cubren los tests automáticos.
 - [ ] Fuera de esos programas (zsh normal) nada cambia: acentos, ⌥ como Meta, flechas, ⌃R.
 - [ ] Al salir de `kitten show-key` con ⌃C el terminal vuelve al modo normal.
 - [ ] Con `kitty_keyboard = false` en `config.toml`, `kitten show-key` no detecta el protocolo.
+
+## 4. Paleta de comandos (6d)
+
+- [ ] ⌘K abre la paleta con todas las acciones y su atajo a la derecha; Esc la cierra.
+- [ ] Escribir «nueva pes» deja «Nueva pestaña» arriba; ⏎ la ejecuta y el foco vuelve al terminal.
+- [ ] Una acción de panel (dividir) y una de la wiki se ejecutan en la pestaña activa.
+- [ ] Escribir un título de nota muestra la nota; ⏎ la abre. Una pestaña abierta aparece como «Pestaña» y ⏎ cambia a ella.
+- [ ] Con «Tema: …»: ↑/↓ cambia el tema en vivo; Esc lo deshace; ⏎ lo conserva hasta que se recargue `config.toml`.
+- [ ] Con un atajo cambiado en `[keybindings]`, la paleta muestra el nuevo.

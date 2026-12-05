@@ -8,77 +8,97 @@ use gpui::{App, KeyBinding, Keystroke};
 
 use crate::{terminal, workspace};
 
-/// Crea el `KeyBinding` de GPUI de un id de acción. `None` = el id aún no tiene acción
-/// implementada (las fases siguientes las añaden): su atajo no se registra y la tecla llega al
-/// terminal en vez de quedar tragada.
-fn binding(id: &str, keys: &str, ctx: Option<&str>) -> Option<KeyBinding> {
-    use workspace::*;
-    Some(match id {
-        "app.quit" => KeyBinding::new(keys, Quit, ctx),
-        "sidebar.toggle_left" => KeyBinding::new(keys, ToggleSidebar, ctx),
-        "sidebar.agents" => KeyBinding::new(keys, ToggleAgents, ctx),
-        "app.activity" => KeyBinding::new(keys, ToggleActivity, ctx),
-        "sidebar.ports" => KeyBinding::new(keys, TogglePorts, ctx),
-        "agent.jump_waiting" => KeyBinding::new(keys, JumpWaiting, ctx),
-        "sidebar.wiki" => KeyBinding::new(keys, ToggleWiki, ctx),
-        "wiki.new_note" => KeyBinding::new(keys, WikiNewNote, ctx),
-        "wiki.new_folder" => KeyBinding::new(keys, WikiNewFolder, ctx),
-        "wiki.open" => KeyBinding::new(keys, WikiOpen, ctx),
-        "wiki.search" => KeyBinding::new(keys, WikiSearch, ctx),
-        "agents.install" => KeyBinding::new(keys, AgentsInstall, ctx),
-        "agents.uninstall" => KeyBinding::new(keys, AgentsUninstall, ctx),
-        "window.new" => KeyBinding::new(keys, NewWindow, ctx),
-        "tab.new" => KeyBinding::new(keys, NewTab, ctx),
-        "tab.close" => KeyBinding::new(keys, CloseTab, ctx),
-        "tab.next" => KeyBinding::new(keys, NextTab, ctx),
-        "tab.prev" => KeyBinding::new(keys, PrevTab, ctx),
-        "tab.move_up" => KeyBinding::new(keys, MoveTabUp, ctx),
-        "tab.move_down" => KeyBinding::new(keys, MoveTabDown, ctx),
-        "tab.goto_1" => KeyBinding::new(keys, GotoTab1, ctx),
-        "tab.goto_2" => KeyBinding::new(keys, GotoTab2, ctx),
-        "tab.goto_3" => KeyBinding::new(keys, GotoTab3, ctx),
-        "tab.goto_4" => KeyBinding::new(keys, GotoTab4, ctx),
-        "tab.goto_5" => KeyBinding::new(keys, GotoTab5, ctx),
-        "tab.goto_6" => KeyBinding::new(keys, GotoTab6, ctx),
-        "tab.goto_7" => KeyBinding::new(keys, GotoTab7, ctx),
-        "tab.goto_8" => KeyBinding::new(keys, GotoTab8, ctx),
-        "tab.goto_9" => KeyBinding::new(keys, GotoTab9, ctx),
-        "pane.split_right" => KeyBinding::new(keys, SplitRight, ctx),
-        "pane.split_down" => KeyBinding::new(keys, SplitDown, ctx),
-        "pane.focus_left" => KeyBinding::new(keys, FocusPaneLeft, ctx),
-        "pane.focus_right" => KeyBinding::new(keys, FocusPaneRight, ctx),
-        "pane.focus_up" => KeyBinding::new(keys, FocusPaneUp, ctx),
-        "pane.focus_down" => KeyBinding::new(keys, FocusPaneDown, ctx),
-        "pane.resize_left" => KeyBinding::new(keys, ResizePaneLeft, ctx),
-        "pane.resize_right" => KeyBinding::new(keys, ResizePaneRight, ctx),
-        "pane.resize_up" => KeyBinding::new(keys, ResizePaneUp, ctx),
-        "pane.resize_down" => KeyBinding::new(keys, ResizePaneDown, ctx),
-        "pane.zoom" => KeyBinding::new(keys, ZoomPane, ctx),
-        "pane.close" => KeyBinding::new(keys, ClosePane, ctx),
-        "font.increase" => KeyBinding::new(keys, FontIncrease, ctx),
-        "font.decrease" => KeyBinding::new(keys, FontDecrease, ctx),
-        "font.reset" => KeyBinding::new(keys, FontReset, ctx),
-        "edit.copy" => KeyBinding::new(keys, terminal::Copy, ctx),
-        "edit.paste" => KeyBinding::new(keys, terminal::Paste, ctx),
-        "edit.select_all" => KeyBinding::new(keys, terminal::SelectAll, ctx),
-        "block.prev" => KeyBinding::new(keys, terminal::BlockPrev, ctx),
-        "block.next" => KeyBinding::new(keys, terminal::BlockNext, ctx),
-        "block.copy_output" => KeyBinding::new(keys, terminal::BlockCopyOutput, ctx),
-        "block.copy_command" => KeyBinding::new(keys, terminal::BlockCopyCommand, ctx),
-        "block.copy_both" => KeyBinding::new(keys, terminal::BlockCopyBoth, ctx),
-        "block.rerun" => KeyBinding::new(keys, terminal::BlockRerun, ctx),
-        "block.toggle_fold" => KeyBinding::new(keys, terminal::BlockToggleFold, ctx),
-        "block.share" => KeyBinding::new(keys, terminal::BlockShare, ctx),
-        "block.save_to_wiki" => KeyBinding::new(keys, terminal::BlockSaveToWiki, ctx),
-        "panel.clear" => KeyBinding::new(keys, terminal::ClearPanel, ctx),
-        "find.open" => KeyBinding::new(keys, terminal::FindOpen, ctx),
-        "find.next" => KeyBinding::new(keys, terminal::FindNext, ctx),
-        "find.prev" => KeyBinding::new(keys, terminal::FindPrev, ctx),
-        "find.toggle_case" => KeyBinding::new(keys, terminal::FindToggleCase, ctx),
-        "find.toggle_regex" => KeyBinding::new(keys, terminal::FindToggleRegex, ctx),
-        "input.toggle_mode" => KeyBinding::new(keys, terminal::InputToggleMode, ctx),
-        _ => return None,
-    })
+/// Una sola tabla `id → acción de GPUI` para registrar atajos y para lanzar acciones desde la
+/// paleta (§3.11). Un id sin entrada aún no tiene acción implementada: su atajo no se registra y la
+/// tecla llega al terminal en vez de quedar tragada.
+macro_rules! action_table {
+    ($($id:literal => $act:expr,)*) => {
+        fn binding(id: &str, keys: &str, ctx: Option<&str>) -> Option<KeyBinding> {
+            #[allow(unused_imports)]
+            use workspace::*;
+            Some(match id {
+                $($id => KeyBinding::new(keys, $act, ctx),)*
+                _ => return None,
+            })
+        }
+
+        /// La acción de GPUI de un id, lista para `dispatch_action`.
+        pub fn action_by_id(id: &str) -> Option<Box<dyn gpui::Action>> {
+            #[allow(unused_imports)]
+            use workspace::*;
+            Some(match id {
+                $($id => Box::new($act) as Box<dyn gpui::Action>,)*
+                _ => return None,
+            })
+        }
+    };
+}
+
+action_table! {
+    "app.quit" => Quit,
+    "sidebar.toggle_left" => ToggleSidebar,
+    "sidebar.agents" => ToggleAgents,
+    "app.activity" => ToggleActivity,
+    "sidebar.ports" => TogglePorts,
+    "agent.jump_waiting" => JumpWaiting,
+    "sidebar.wiki" => ToggleWiki,
+    "wiki.new_note" => WikiNewNote,
+    "wiki.new_folder" => WikiNewFolder,
+    "wiki.open" => WikiOpen,
+    "wiki.search" => WikiSearch,
+    "agents.install" => AgentsInstall,
+    "agents.uninstall" => AgentsUninstall,
+    "window.new" => NewWindow,
+    "tab.new" => NewTab,
+    "tab.close" => CloseTab,
+    "tab.next" => NextTab,
+    "tab.prev" => PrevTab,
+    "tab.move_up" => MoveTabUp,
+    "tab.move_down" => MoveTabDown,
+    "tab.goto_1" => GotoTab1,
+    "tab.goto_2" => GotoTab2,
+    "tab.goto_3" => GotoTab3,
+    "tab.goto_4" => GotoTab4,
+    "tab.goto_5" => GotoTab5,
+    "tab.goto_6" => GotoTab6,
+    "tab.goto_7" => GotoTab7,
+    "tab.goto_8" => GotoTab8,
+    "tab.goto_9" => GotoTab9,
+    "pane.split_right" => SplitRight,
+    "pane.split_down" => SplitDown,
+    "pane.focus_left" => FocusPaneLeft,
+    "pane.focus_right" => FocusPaneRight,
+    "pane.focus_up" => FocusPaneUp,
+    "pane.focus_down" => FocusPaneDown,
+    "pane.resize_left" => ResizePaneLeft,
+    "pane.resize_right" => ResizePaneRight,
+    "pane.resize_up" => ResizePaneUp,
+    "pane.resize_down" => ResizePaneDown,
+    "pane.zoom" => ZoomPane,
+    "pane.close" => ClosePane,
+    "font.increase" => FontIncrease,
+    "font.decrease" => FontDecrease,
+    "font.reset" => FontReset,
+    "edit.copy" => terminal::Copy,
+    "edit.paste" => terminal::Paste,
+    "edit.select_all" => terminal::SelectAll,
+    "block.prev" => terminal::BlockPrev,
+    "block.next" => terminal::BlockNext,
+    "block.copy_output" => terminal::BlockCopyOutput,
+    "block.copy_command" => terminal::BlockCopyCommand,
+    "block.copy_both" => terminal::BlockCopyBoth,
+    "block.rerun" => terminal::BlockRerun,
+    "block.toggle_fold" => terminal::BlockToggleFold,
+    "block.share" => terminal::BlockShare,
+    "block.save_to_wiki" => terminal::BlockSaveToWiki,
+    "panel.clear" => terminal::ClearPanel,
+    "find.open" => terminal::FindOpen,
+    "find.next" => terminal::FindNext,
+    "find.prev" => terminal::FindPrev,
+    "find.toggle_case" => terminal::FindToggleCase,
+    "find.toggle_regex" => terminal::FindToggleRegex,
+    "input.toggle_mode" => terminal::InputToggleMode,
+    "app.palette" => OpenPalette,
 }
 
 /// Sustituye todos los atajos: los de fábrica con las sustituciones de `[keybindings]`.

@@ -188,6 +188,40 @@ pub fn adjust_font(cx: &mut App, adj: FontAdjust) {
     });
 }
 
+/// Nombres de todos los temas (de fábrica y personalizados) para la paleta.
+pub fn theme_names(cx: &App) -> Vec<String> {
+    let mut names: Vec<String> = theme::builtin().into_iter().map(|t| t.name).collect();
+    for t in &cx.global::<Settings>().custom_themes {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&t.name)) {
+            names.push(t.name.clone());
+        }
+    }
+    names
+}
+
+/// Nombre de tema configurado ahora (`system` o un nombre).
+pub fn theme_setting(cx: &App) -> String {
+    cx.global::<Settings>().config.appearance.theme.clone()
+}
+
+/// Aplica un tema por nombre en vuelo (vista previa de la paleta). No escribe en `config.toml`: la
+/// siguiente recarga del fichero vuelve al tema configurado.
+pub fn apply_theme_name(cx: &mut App, name: &str) {
+    let cur = cx.global::<Settings>();
+    if cur.config.appearance.theme == name {
+        return;
+    }
+    let mut config = cur.config.clone();
+    config.appearance.theme = name.to_owned();
+    let theme = Settings::resolve_theme(&config, &cur.custom_themes, cx);
+    crate::theme::set(cx, theme.clone());
+    cx.update_global::<Settings, _>(|s, _| {
+        s.terminal = Settings::terminal_settings(&config, s.font_delta);
+        s.config = config;
+        s.theme = theme;
+    });
+}
+
 /// El aspecto del sistema cambió: si el tema es `system`, se vuelve a elegir.
 pub fn system_appearance_changed(cx: &mut App) {
     let cur = cx.global::<Settings>();

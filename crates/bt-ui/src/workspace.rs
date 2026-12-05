@@ -26,6 +26,7 @@ use crate::widgets::input::{InputEvent, TextInput};
 mod activity_view;
 mod agents_view;
 mod notes;
+mod palette;
 mod quick;
 mod run;
 mod wiki_view;
@@ -37,7 +38,7 @@ actions!(app, [Quit, About, NewWindow, InstallCli]);
 actions!(
     workspace,
     [
-        ToggleAgents, TogglePorts, ToggleWiki, WikiNewNote, WikiNewFolder, WikiOpen, WikiSearch, ToggleActivity, JumpWaiting, AgentsInstall, AgentsUninstall, ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
+        ToggleAgents, TogglePorts, ToggleWiki, WikiNewNote, WikiNewFolder, WikiOpen, WikiSearch, OpenPalette, ToggleActivity, JumpWaiting, AgentsInstall, AgentsUninstall, ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
         MoveTabDown, SplitRight, SplitDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPaneDown, ResizePaneLeft, ResizePaneRight,
         ResizePaneUp, ResizePaneDown, ZoomPane, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, GotoTab9
     ]
@@ -1353,6 +1354,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &WikiNewFolder, window, cx| ws.wiki_new(true, window, cx)))
             .on_action(cx.listener(|ws, _: &WikiOpen, window, cx| ws.open_quick(false, window, cx)))
             .on_action(cx.listener(|ws, _: &WikiSearch, window, cx| ws.open_quick(true, window, cx)))
+            .on_action(cx.listener(|ws, _: &OpenPalette, window, cx| ws.open_palette(window, cx)))
             .on_action(cx.listener(|ws, _: &ToggleActivity, _, cx| ws.toggle_activity(cx)))
             .on_action(cx.listener(|ws, _: &TogglePorts, window, cx| ws.toggle_right(RightPanel::Ports, window, cx)))
             .on_action(cx.listener(|ws, _: &JumpWaiting, _, cx| ws.jump_waiting(cx)))

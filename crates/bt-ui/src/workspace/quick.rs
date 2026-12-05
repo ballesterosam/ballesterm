@@ -9,18 +9,53 @@ const MAX_RESULTS: usize = 40;
 /// Líneas de salida que entran en una nota guardada desde un bloque.
 pub(super) const OUTPUT_LINES: usize = 200;
 
+/// Qué hace un resultado al aceptarlo. Las notas son el caso de ⌘P y ⌘⇧F; el resto, de la paleta.
+#[derive(Clone)]
+pub(super) enum Kind {
+    Note,
+    Action(&'static str),
+    Tab(usize),
+    Theme(String),
+}
+
 pub(super) struct Item {
     path: PathBuf,
     title: String,
     detail: String,
+    kind: Kind,
+}
+
+impl Item {
+    pub(super) fn kind(&self) -> &Kind {
+        &self.kind
+    }
+
+    #[cfg(test)]
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(super) fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
+    pub(super) fn new(kind: Kind, title: String, detail: String) -> Self {
+        Self { path: PathBuf::new(), title, detail, kind }
+    }
 }
 
 pub(super) struct Quick {
-    text_mode: bool,
-    input: Entity<TextInput>,
-    items: Vec<Item>,
-    sel: usize,
-    _sub: Subscription,
+    pub(super) text_mode: bool,
+    /// Paleta de comandos (⌘K): acciones, pestañas, notas y temas.
+    pub(super) palette: bool,
+    /// Tema configurado al abrir la paleta, para deshacer la vista previa al cancelar.
+    pub(super) restore_theme: Option<String>,
+    /// Acciones de la paleta: (id, etiqueta, atajo). Se construyen al abrirla.
+    pub(super) actions: Vec<(&'static str, String, String)>,
+    pub(super) input: Entity<TextInput>,
+    pub(super) items: Vec<Item>,
+    pub(super) sel: usize,
+    pub(super) _sub: Subscription,
 }
 
 pub(super) struct SaveDlg {
@@ -51,7 +86,7 @@ pub(super) fn block_note(title: &str, command: &str, output: &str, with_output: 
 
 impl Workspace {
     /// La primera vez que se necesita, se cargan las raíces y se empieza a vigilar (como al abrir el árbol).
-    fn wiki_ensure_loaded(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn wiki_ensure_loaded(&mut self, cx: &mut Context<Self>) {
         if !self.wiki.loaded {
             self.wiki.loaded = true;
             self.wiki_sync_roots(cx);
@@ -67,7 +102,7 @@ impl Workspace {
             InputEvent::Cancel => ws.close_quick(window, cx),
         });
         window.focus(&input.focus_handle(cx));
-        self.quick = Some(Quick { text_mode, input, items: Vec::new(), sel: 0, _sub: sub });
+        self.quick = Some(Quick { text_mode, palette: false, restore_theme: None, actions: Vec::new(), input, items: Vec::new(), sel: 0, _sub: sub });
         self.quick_refresh(cx);
     }
 
@@ -83,16 +118,21 @@ impl Workspace {
         n
     }
 
-    fn close_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.quick = None;
+    pub(super) fn close_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.quick.take().and_then(|q| q.restore_theme) {
+            settings::apply_theme_name(cx, &name);
+        }
         if let Some(t) = self.tabs.get(self.active) {
             window.focus(&t.active_focus(cx));
         }
         cx.notify();
     }
 
-    fn quick_refresh(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn quick_refresh(&mut self, cx: &mut Context<Self>) {
         let Some(q) = &self.quick else { return };
+        if q.palette {
+            return self.palette_refresh(cx);
+        }
         let (text_mode, query) = (q.text_mode, q.input.read(cx).text().to_owned());
         let items: Vec<Item> = {
             let idx = self.wiki_index();
@@ -102,11 +142,11 @@ impl Workspace {
                 } else {
                     idx.search_text(&query, MAX_RESULTS)
                         .into_iter()
-                        .map(|h| Item { path: h.path, title: h.title, detail: format!("{}: {}", h.line, h.snippet) })
+                        .map(|h| Item { path: h.path, title: h.title, detail: format!("{}: {}", h.line, h.snippet), kind: Kind::Note })
                         .collect()
                 }
             } else {
-                idx.find_notes(&query, MAX_RESULTS).into_iter().map(|d| Item { path: d.path.clone(), title: d.title.clone(), detail: d.rel.clone() }).collect()
+                idx.find_notes(&query, MAX_RESULTS).into_iter().map(|d| Item { path: d.path.clone(), title: d.title.clone(), detail: d.rel.clone(), kind: Kind::Note }).collect()
             }
         };
         if let Some(q) = &mut self.quick {
@@ -116,10 +156,23 @@ impl Workspace {
         cx.notify();
     }
 
-    fn quick_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.quick.as_ref().and_then(|q| q.items.get(q.sel)).map(|i| i.path.clone()) else { return };
-        self.quick = None;
-        self.open_note_path(path, false, window, cx);
+    pub(super) fn quick_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, path)) = self.quick.as_ref().and_then(|q| q.items.get(q.sel)).map(|i| (i.kind.clone(), i.path.clone())) else { return };
+        // Un tema elegido se queda; en cualquier otro caso se deshace la vista previa.
+        if let (Some(q), Kind::Theme(_)) = (&mut self.quick, &kind) {
+            q.restore_theme = None;
+        }
+        self.close_quick(window, cx);
+        match kind {
+            Kind::Note => self.open_note_path(path, false, window, cx),
+            Kind::Tab(ix) => self.goto(ix, window, cx),
+            Kind::Theme(_) => {}
+            Kind::Action(id) => {
+                if let Some(action) = crate::keymap::action_by_id(id) {
+                    window.dispatch_action(action, cx);
+                }
+            }
+        }
     }
 
     fn quick_move(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -127,6 +180,7 @@ impl Workspace {
             && !q.items.is_empty()
         {
             q.sel = (q.sel as isize + delta).rem_euclid(q.items.len() as isize) as usize;
+            self.palette_preview(cx);
             cx.notify();
         }
     }
