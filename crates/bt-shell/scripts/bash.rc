@@ -1,0 +1,11 @@
+# ballesterm: sustituye a --login (se lanza como no-login con --rcfile y se emula aquí).
+if [ -z "$BALLESTERM_BASH_RC_DONE" ]; then
+  BALLESTERM_BASH_RC_DONE=1
+  [ -r /etc/profile ] && . /etc/profile
+  if [ -r "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
+  elif [ -r "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
+  elif [ -r "$HOME/.profile" ]; then . "$HOME/.profile"
+  elif [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"
+  fi
+fi
+[ -n "$BALLESTERM_SCRIPTS" ] && [ -r "$BALLESTERM_SCRIPTS/ballesterm.bash" ] && . "$BALLESTERM_SCRIPTS/ballesterm.bash"

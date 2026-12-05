@@ -12,6 +12,7 @@ mimalloc = ["dep:mimalloc"]
 gpui.workspace = true
 bt-ui.workspace = true
 bt-term.workspace = true
+bt-shell.workspace = true
 bt-config.workspace = true
 bt-i18n.workspace = true
 libc.workspace = true

@@ -24,6 +24,7 @@ serde_json = "1"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 memchr = "2.8"
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
+bt-shell = { path = "crates/bt-shell" }
 bt-term = { path = "crates/bt-term" }
 bt-input = { path = "crates/bt-input" }
 bt-wiki = { path = "crates/bt-wiki" }
@@ -36,3 +37,7 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"
+
+# Parche mínimo: contador `Grid::total_scrolled` para posiciones absolutas de bloques (§6.6, plan B).
+[patch.crates-io]
+alacritty_terminal = { path = "vendor/alacritty_terminal" }

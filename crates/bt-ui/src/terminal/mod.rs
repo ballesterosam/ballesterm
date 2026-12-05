@@ -54,6 +54,9 @@ pub struct TerminalSettings {
     pub bell: bool,
     pub shell_program: Option<String>,
     pub shell_args: Vec<String>,
+    /// Integración con el shell (bloques, §6.6) y carpeta donde se extraen sus scripts.
+    pub shell_integration: bool,
+    pub support_dir: Option<std::path::PathBuf>,
 }
 
 impl TerminalSettings {
@@ -79,6 +82,8 @@ impl TerminalSettings {
             bell: c.terminal.bell != "off",
             shell_program: c.shell_program(),
             shell_args: c.shell.args.clone(),
+            shell_integration: c.shell.integration,
+            support_dir: bt_config::support_dir(),
         }
     }
 }
@@ -271,6 +276,9 @@ impl TerminalView {
         if spawn_opts.cwd.is_none() {
             spawn_opts.cwd = std::env::var_os("HOME").map(Into::into);
         }
+        if settings.shell_integration && spawn_opts.integration_dir.is_none() {
+            spawn_opts.integration_dir = settings.support_dir.clone();
+        }
         spawn_opts
     }
 
@@ -290,6 +298,7 @@ impl TerminalView {
         cfg.cursor_shape = settings.cursor_shape;
         cfg.cursor_blink = settings.cursor_blink;
         cfg.osc52 = settings.osc52;
+        cfg.shell_marks = spawn_opts.integration_dir.is_some();
         let session = TermSession::spawn(reactor, bt_term::next_session_id(), &cfg, notifier)?;
         Ok((session, rx))
     }

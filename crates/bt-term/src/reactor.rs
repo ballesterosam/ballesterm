@@ -1,6 +1,6 @@
 //! Reactor PTY: un único hilo con kqueue para todas las sesiones (§6.5).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::num::NonZeroI32;
 use std::os::fd::{AsFd, AsRawFd};
@@ -9,11 +9,12 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::vte::ansi::Processor;
 use polling::os::kqueue::{PollerKqueueExt, Process, ProcessOps};
 use polling::{Event, Events, PollMode, Poller};
 
-use crate::prescan::Prescanner;
+use crate::prescan::{Prescanner, ShellMark};
 use crate::{marks, SessionEvent, SessionId, Shared};
 
 /// Lectura máxima por fd y turno.
@@ -35,7 +36,8 @@ fn proc_key(id: SessionId) -> usize {
 }
 
 enum Cmd {
-    Add(Arc<Shared>),
+    /// El segundo campo indica que el proceso ya había terminado al registrarlo.
+    Add(Arc<Shared>, bool),
     Remove(SessionId),
 }
 
@@ -43,6 +45,10 @@ struct Entry {
     shared: Arc<Shared>,
     parser: Processor,
     prescan: Prescanner,
+    /// Marcas halladas aún no aplicadas (se aplican al alcanzar su posición en el flujo).
+    marks_q: VecDeque<ShellMark>,
+    /// Bytes del flujo ya entregados al parser (posición en el flujo de `pending[0]`).
+    fed: u64,
     pending: Vec<u8>,
     hung_up: bool,
     /// Bytes procesados desde la última notificación de `Redraw`.
@@ -58,6 +64,8 @@ impl Entry {
             shared,
             parser: Processor::new(),
             prescan: Prescanner::new(),
+            marks_q: VecDeque::new(),
+            fed: 0,
             pending: Vec::new(),
             hung_up: false,
             since_notify: 0,
@@ -108,12 +116,15 @@ impl Reactor {
     pub(crate) fn register(&self, shared: Arc<Shared>) -> io::Result<()> {
         let id = shared.id;
         // SAFETY: el fd vive en el Outbox, que el reactor mantiene vivo hasta `Remove`.
-        unsafe {
-            self.poller.add_with_mode(&shared.outbox.master, Event::readable(fd_key(id)), PollMode::Level)?;
+        // Si el hijo ya terminó (`sh -c 'exit 3'`), kqueue rechaza el fd del PTY (ENXIO) o el filtro
+        // del proceso: se trata como salida inmediata y se lee lo que haya quedado en el PTY.
+        let already_exited = unsafe {
+            let fd = self.poller.add_with_mode(&shared.outbox.master, Event::readable(fd_key(id)), PollMode::Level);
             let pid = NonZeroI32::new(shared.pid).ok_or(io::ErrorKind::InvalidInput)?;
-            self.poller.add_filter(Process::from_pid(pid, ProcessOps::Exit), proc_key(id), PollMode::Oneshot)?;
-        }
-        let _ = self.tx.send(Cmd::Add(shared));
+            let proc = self.poller.add_filter(Process::from_pid(pid, ProcessOps::Exit), proc_key(id), PollMode::Oneshot);
+            fd.is_err() || proc.is_err()
+        };
+        let _ = self.tx.send(Cmd::Add(shared, already_exited));
         self.poller.notify()
     }
 
@@ -157,9 +168,13 @@ fn run(poller: Arc<Poller>, rx: mpsc::Receiver<Cmd>) {
 
         loop {
             match rx.try_recv() {
-                Ok(Cmd::Add(shared)) => {
+                Ok(Cmd::Add(shared, already_exited)) => {
                     let id = shared.id;
-                    entries.insert(id, Entry::new(shared));
+                    let mut e = Entry::new(shared);
+                    if already_exited {
+                        finish(&poller, &mut e, &mut buf);
+                    }
+                    entries.insert(id, e);
                 }
                 Ok(Cmd::Remove(id)) => {
                     if let Some(e) = entries.remove(&id) {
@@ -183,10 +198,7 @@ fn run(poller: Arc<Poller>, rx: mpsc::Receiver<Cmd>) {
                 if let Some(pid) = zombies.remove(&id) {
                     reap(pid);
                 } else if let Some(e) = entries.get_mut(&id) {
-                    drain_until_eof(&poller, e, &mut buf);
-                    let code = reap(e.shared.pid);
-                    e.shared.exited.store(true, Ordering::Release);
-                    (e.shared.notifier)(id, SessionEvent::Exited(code));
+                    finish(&poller, e, &mut buf);
                 }
                 continue;
             }
@@ -235,10 +247,8 @@ fn read_some(poller: &Poller, e: &mut Entry, buf: &mut [u8]) -> usize {
             }
             let chunk = &buf[..n as usize];
             total += chunk.len();
-            for m in e.prescan.scan(chunk) {
-                if e.shared.shell_marks {
-                    (e.shared.notifier)(e.shared.id, SessionEvent::ShellMark(m.clone()));
-                }
+            if e.shared.shell_marks {
+                e.marks_q.extend(e.prescan.scan(chunk).iter().cloned());
             }
             e.pending.extend_from_slice(chunk);
             continue;
@@ -265,6 +275,14 @@ fn read_some(poller: &Poller, e: &mut Entry, buf: &mut [u8]) -> usize {
     total
 }
 
+/// Fin del proceso: vacía el PTY, recoge el estado y avisa a la UI.
+fn finish(poller: &Poller, e: &mut Entry, buf: &mut [u8]) {
+    drain_until_eof(poller, e, buf);
+    let code = reap(e.shared.pid);
+    e.shared.exited.store(true, Ordering::Release);
+    (e.shared.notifier)(e.shared.id, SessionEvent::Exited(code));
+}
+
 /// Tras el fin del proceso: lee todo lo que quede en el PTY.
 fn drain_until_eof(poller: &Poller, e: &mut Entry, buf: &mut [u8]) {
     while !e.hung_up && read_some(poller, e, buf) > 0 {}
@@ -278,29 +296,55 @@ fn drain_until_eof(poller: &Poller, e: &mut Entry, buf: &mut [u8]) {
 fn feed(e: &mut Entry, force: bool) {
     let mut done = 0;
     let mut visible = false;
+    let mut marked = false;
     while done < e.pending.len() {
         let guard = if force { Some(e.shared.term.lock_unfair()) } else { e.shared.term.try_lock_unfair() };
         let Some(mut term) = guard else { break };
-        let end = (done + FEED_SLICE).min(e.pending.len());
+        let mut end = (done + FEED_SLICE).min(e.pending.len());
+        // Se corta el tramo en la siguiente marca para leer la posición del cursor justo ahí (§6.6).
+        if let Some(m) = e.marks_q.front() {
+            end = end.min((m.offset - e.fed) as usize).max(done);
+        }
         let slice = &e.pending[done..end];
         e.parser.advance(&mut *term, slice);
+        // Marcas en `fed + end`: línea absoluta = desplazadas + fila del cursor.
+        let at = e.fed + end as u64;
+        let mut handled = false;
+        if e.marks_q.front().is_some_and(|m| m.offset <= at) {
+            let line = term.grid().total_scrolled() + term.grid().cursor.point.line.0.max(0) as u64;
+            let oldest = term.grid().total_scrolled().saturating_sub(term.history_size() as u64);
+            let now = Instant::now();
+            while let Some(mut m) = e.marks_q.front().cloned().filter(|m| m.offset <= at) {
+                e.marks_q.pop_front();
+                m.line = line;
+                e.shared.blocks.lock().unwrap_or_else(|p| p.into_inner()).on_mark(&m.kind, line, now, oldest);
+                (e.shared.notifier)(e.shared.id, SessionEvent::ShellMark(m));
+                marked = true;
+                handled = true;
+            }
+        }
         drop(term);
         // Dentro de una actualización sincronizada (DEC 2026) el parser retiene los bytes: no hay
         // nada nuevo que pintar hasta que termine.
         visible |= e.parser.sync_bytes_count() < slice.len();
         done = end;
+        if slice.is_empty() && !handled {
+            // Sin progreso posible (no debería ocurrir): evita un bucle infinito.
+            break;
+        }
     }
-    if done == 0 {
+    if done == 0 && !marked {
         return;
     }
     e.since_notify += done as u64;
+    e.fed += done as u64;
     if done == e.pending.len() {
         e.pending.clear();
     } else {
         e.pending.drain(..done);
     }
     e.shared.marks.processed_seq.fetch_add(1, Ordering::AcqRel);
-    if visible {
+    if visible || marked {
         e.notify(marks::now_ns());
     }
 }

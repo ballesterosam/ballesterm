@@ -1,5 +1,6 @@
 //! Núcleo de terminal: PTY, reactor y `Term` de alacritty. Sin dependencias de GPUI (§6.2).
 
+pub mod blocks;
 pub mod marks;
 pub mod palette;
 pub mod prescan;
@@ -20,6 +21,7 @@ use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Rgb};
 use polling::{Event as PollEvent, PollMode, Poller};
 
 pub use alacritty_terminal;
+pub use blocks::{AbsLine, Block, BlockId, BlockStore, ShellState};
 pub use palette::Palette;
 pub use prescan::{MarkKind, ShellMark};
 pub use pty::{SpawnOptions, TermSize};
@@ -203,6 +205,8 @@ pub(crate) struct Shared {
     /// Fin del modo interactivo (ns de `marks::now_ns`); 0 = inactivo.
     pub(crate) interactive_until: AtomicU64,
     pub(crate) shell_marks: bool,
+    /// Bloques del panel; los actualiza el reactor al procesar cada marca (§6.6).
+    pub(crate) blocks: Mutex<BlockStore>,
     pub(crate) notifier: Notifier,
     pub(crate) marks: marks::SessionMarks,
 }
@@ -302,6 +306,7 @@ impl TermSession {
             exited: AtomicBool::new(false),
             interactive_until: AtomicU64::new(0),
             shell_marks: cfg.shell_marks,
+            blocks: Mutex::new(BlockStore::new(cfg.scrollback.max(1))),
             notifier,
             marks: Default::default(),
         });
@@ -326,6 +331,11 @@ impl TermSession {
 
     pub fn pid(&self) -> libc::pid_t {
         self.shared.pid
+    }
+
+    /// Ejecuta `f` con los bloques del panel (lock breve: no llamar a nada lento dentro).
+    pub fn with_blocks<R>(&self, f: impl FnOnce(&mut BlockStore) -> R) -> R {
+        f(&mut self.shared.blocks.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn term(&self) -> &SharedTerm {

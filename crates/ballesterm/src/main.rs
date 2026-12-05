@@ -24,6 +24,12 @@ fn main() {
         bt_term::marks::enable();
     }
     bt_term::pty::prefetch_system_lang();
+    // Extrae los scripts de integración del shell en segundo plano (el primer spawn los necesita).
+    if let Some(dir) = bt_config::support_dir() {
+        let _ = std::thread::Builder::new().name("shell-scripts".into()).spawn(move || {
+            let _ = bt_shell::ensure_scripts(&dir);
+        });
+    }
     let reactor = Reactor::start().expect("no se pudo arrancar el reactor PTY");
 
     let app = Application::new();

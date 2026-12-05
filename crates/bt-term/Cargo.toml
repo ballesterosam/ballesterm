@@ -10,6 +10,7 @@ alacritty_terminal.workspace = true
 polling.workspace = true
 libc.workspace = true
 tracing.workspace = true
+bt-shell.workspace = true
 memchr.workspace = true
 
 [dev-dependencies]

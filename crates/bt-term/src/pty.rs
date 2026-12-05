@@ -39,6 +39,11 @@ pub struct SpawnOptions {
     pub cwd: Option<std::path::PathBuf>,
     /// Variables extra (se añaden a las heredadas).
     pub env: Vec<(String, String)>,
+    /// Carpeta de soporte de la app: si está, se inyecta la integración con el shell (§6.6)
+    /// cuando el shell (`program` o el por defecto) es zsh, bash o fish.
+    pub integration_dir: Option<std::path::PathBuf>,
+    /// Shell a usar en lugar de `$SHELL` (pruebas y ajuste `shell.program`).
+    pub shell: Option<String>,
 }
 
 pub struct Pty {
@@ -56,10 +61,20 @@ pub fn spawn(opts: &SpawnOptions, size: TermSize) -> io::Result<Pty> {
     let mut slave: RawFd = -1;
     let mut name = [0 as libc::c_char; 128];
     let mut ws = size.winsize();
-    // SAFETY: punteros válidos; termios nulo = valores por defecto.
-    let r = unsafe { libc::openpty(&mut master, &mut slave, name.as_mut_ptr(), ptr::null_mut(), &mut ws) };
-    if r != 0 {
-        return Err(io::Error::last_os_error());
+    // `openpty` falla de forma intermitente en macOS cuando se llama a la vez desde varios hilos
+    // (errno basura, p. ej. -6): se reintenta unas veces antes de rendirse.
+    let mut attempt = 0;
+    loop {
+        // SAFETY: punteros válidos; termios nulo = valores por defecto.
+        let r = unsafe { libc::openpty(&mut master, &mut slave, name.as_mut_ptr(), ptr::null_mut(), &mut ws) };
+        if r == 0 {
+            break;
+        }
+        attempt += 1;
+        if attempt >= 8 {
+            return Err(io::Error::last_os_error());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     // SAFETY: openpty devolvió fds válidos que pasan a ser nuestros.
     let master = unsafe { OwnedFd::from_raw_fd(master) };
@@ -67,7 +82,7 @@ pub fn spawn(opts: &SpawnOptions, size: TermSize) -> io::Result<Pty> {
     set_cloexec(master.as_raw_fd())?;
     set_nonblocking(master.as_raw_fd())?;
 
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let shell = opts.shell.clone().or_else(|| std::env::var("SHELL").ok()).unwrap_or_else(|| "/bin/zsh".into());
     let (program, argv0) = match &opts.program {
         Some(p) => (p.clone(), p.clone()),
         None => {
@@ -75,14 +90,29 @@ pub fn spawn(opts: &SpawnOptions, size: TermSize) -> io::Result<Pty> {
             (shell.clone(), format!("-{base}"))
         }
     };
-    let envp_c = build_env(&opts.env)?;
+    let injection = opts.integration_dir.as_ref().and_then(|dir| {
+        bt_shell::prepare(opts.program.as_deref().unwrap_or(&shell), dir, |k| std::env::var(k).ok())
+            .inspect_err(|e| tracing::warn!("integración con el shell desactivada: {e}"))
+            .ok()
+            .flatten()
+    });
+    let (argv0, mut extra_args) = match &injection {
+        Some(i) => (i.argv0.clone().unwrap_or(argv0), i.args.clone()),
+        None => (argv0, Vec::new()),
+    };
+    extra_args.extend(opts.args.iter().cloned());
+    let mut env = opts.env.clone();
+    if let Some(i) = &injection {
+        env.extend(i.env.iter().cloned());
+    }
+    let envp_c = build_env(&env)?;
 
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let dup = |fd: &OwnedFd| fd.try_clone().map(Stdio::from);
     let mut cmd = Command::new(&program);
-    cmd.arg0(&argv0).args(&opts.args).env_clear();
+    cmd.arg0(&argv0).args(&extra_args).env_clear();
     for kv in &envp_c {
         let bytes = kv.as_bytes();
         if let Some(eq) = bytes.iter().position(|&b| b == b'=') {

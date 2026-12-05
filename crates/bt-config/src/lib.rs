@@ -164,13 +164,25 @@ impl Default for Terminal {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Shell {
     /// Vacío = `$SHELL`.
     pub program: String,
     pub args: Vec<String>,
+    /// Inyecta la integración (bloques, historial, editor) sin tocar los dotfiles (§6.6).
     pub integration: bool,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self { program: String::new(), args: Vec::new(), integration: true }
+    }
+}
+
+/// `~/Library/Application Support/ballesterm`: sesión, historial y scripts de integración.
+pub fn support_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/ballesterm"))
 }
 
 /// Límites de seguridad para valores absurdos.

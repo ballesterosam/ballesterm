@@ -13,6 +13,8 @@ const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
 /// Tamaño máximo de la carga de una OSC que interesa (rutas largas en OSC 7, comandos en 633;E).
 const MAX_PAYLOAD: usize = 8 * 1024;
+/// Límite para `633;P` (lista de alias y funciones, que puede ser larga).
+const MAX_PAYLOAD_LIST: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkKind {
@@ -36,6 +38,8 @@ pub enum MarkKind {
 pub struct ShellMark {
     pub kind: MarkKind,
     pub offset: u64,
+    /// Línea absoluta del cursor al procesar la marca. La rellena el reactor; el prescáner deja 0.
+    pub line: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +158,8 @@ impl Prescanner {
         if !keep {
             return false;
         }
-        if self.payload.len() + chunk.len() > MAX_PAYLOAD {
+        let limit = if self.payload.starts_with(b"633;P") { MAX_PAYLOAD_LIST } else { MAX_PAYLOAD };
+        if self.payload.len() + chunk.len() > limit {
             self.payload.clear();
             return false;
         }
@@ -174,7 +179,7 @@ impl Prescanner {
     fn dispatch(&mut self, offset: u64) {
         let p = std::mem::take(&mut self.payload);
         if let Some(kind) = parse(&p) {
-            self.marks.push(ShellMark { kind, offset });
+            self.marks.push(ShellMark { kind, offset, line: 0 });
         }
         self.payload = p;
         self.payload.clear();

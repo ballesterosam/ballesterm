@@ -575,7 +575,7 @@ ballesterm/
 | Antes de ejecutar | `OSC 633;E;<cmd escapado> ST` y `OSC 133;C ST` | Texto del comando (útil en modo shell) e inicio de salida |
 | Al terminar | `OSC 133;D;<exit> ST` | Fin de bloque con su código de salida |
 | En cada prompt | `OSC 7;file://<host><cwd> ST` | cwd del bloque y de la pestaña |
-| Al arrancar y tras `alias`/`functions` | `OSC 633;P;Aliases=<base64> ST` | Nombres de alias y funciones para el completado y el resaltado |
+| Al arrancar y tras `alias`/`functions` | `OSC 633;P;Aliases=<nombres separados por comas> ST` | Nombres de alias y funciones para el completado y el resaltado |
 
 **Prescáner OSC:** `alacritty_terminal` ignora las OSC que no conoce, así que, antes del parser, una máquina de estados detecta `ESC ] 133;`, `633;` y `7;` (terminadas en BEL o ST, aunque lleguen partidas entre lecturas). Divide el lote en ese punto, entrega el trozo anterior al parser y registra el evento con la **línea absoluta** del cursor en ese momento. OSC 7 se entrega también al parser.
 
