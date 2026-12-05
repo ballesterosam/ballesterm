@@ -95,7 +95,7 @@ ballesterm es un emulador de terminal nativo para macOS escrito en Rust. Se insp
 
 ### 3.3 Terminal y salida en bloques
 
-- **Emulación:** compatible con xterm-256color, truecolor, ratón SGR, bracketed paste, OSC 8 (hipervínculos), OSC 52 (portapapeles, desactivado por defecto), modo de pantalla alternativa, sincronización de salida (DEC 2026), Kitty keyboard protocol (fase 5) y estilos de subrayado.
+- **Emulación:** compatible con xterm-256color, truecolor, ratón SGR, bracketed paste, OSC 8 (hipervínculos), OSC 52 (portapapeles, desactivado por defecto), modo de pantalla alternativa, sincronización de salida (DEC 2026), Kitty keyboard protocol (fase 6, hecho: ADR 0007) y estilos de subrayado.
 - **Bloques** (requieren la integración con el shell, §6.6):
   - Cada bloque tiene una cabecera tipo chip con icono de carpeta, cwd abreviado, rama git y, a la derecha, duración y estado (✓, o `exit N` ✗).
   - Debajo va el comando con resaltado sintáctico (primer token en verde si existe en `$PATH` o es alias/función, rojo si no) y después la salida.
@@ -231,7 +231,7 @@ git fetch && git status -sb
 #### Visualización y edición
 
 - La nota se abre como **panel de tipo Nota**, por defecto a la derecha del panel activo.
-- **Vista de lectura:** markdown renderizado con títulos, listas, tareas, tablas, citas, código con resaltado, enlaces e imágenes locales (fase 5).
+- **Vista de lectura:** markdown renderizado con títulos, listas, tareas, tablas, citas, código con resaltado, enlaces e imágenes locales (fase 6, hecho: solo ficheros locales, sin descargar URLs).
 - **Vista de edición** (`⌘E` alterna): editor de texto con resaltado markdown, autoindentado de listas y guardado automático 500 ms después de dejar de escribir. Hay vista dividida opcional (fuente y vista previa).
 - **Conflicto:** si el fichero cambia fuera mientras hay cambios sin guardar, se avisa con las opciones "Recargar" o "Mantener los míos".
 
@@ -275,7 +275,7 @@ git fetch && git status -sb
   - Contenido con números de línea y resaltado (hasta 200 líneas o 64 KB).
 - Admite sufijos `:línea[:col]`: la vista se centra en esa línea y la resalta.
 - **Directorios:** muestra un listado de las 30 primeras entradas.
-- **Binarios o imágenes:** solo metadatos. Las imágenes tendrán miniatura en la fase 5.
+- **Binarios o imágenes:** solo metadatos. Las imágenes muestran una miniatura (fase 6).
 - `⌘`+clic abre la ruta con `$EDITOR` (configurable: `editor.open_command`, p. ej. `code -g {path}:{line}`) o con la app por defecto.
 
 ### 3.9 Actividad (icono ∿)
@@ -836,10 +836,10 @@ secure_keyboard_entry = false
 | Scrollback frío | \~1–3 B/celda | Ver más abajo |
 | Caché de filas conformadas | ≤ 8 MB por ventana | Visibles + 2 pantallas por panel (§5.1) |
 | Historial SQLite | \~1–2 MB | Caché de páginas limitada (`PRAGMA cache_size`) |
-| syntect cargado | 3–6 MB | Solo si se usa la preview o el resaltado de notas |
+| Resaltado | ≈ 0 MB | Tokenizador propio (shell y datos); no se usa syntect (ADR 0007 §6e) |
 | Índice de la wiki | < 1 MB por cada 1000 notas | Índice invertido en memoria |
 
-**Scrollback en dos niveles** (fase 5, solo si la medición lo justifica):
+**Scrollback en dos niveles** (fase 6, solo si la medición lo justifica; **decidido no implementarlo**, ADR 0007 §6h):
 
 - `alacritty_terminal` guarda las últimas 1000 líneas (caliente).
 - Antes de que una línea se descarte, el `Handler` envoltorio la copia a un almacén frío: *runs* de texto + atributos y, en bloques de 256 líneas, comprimido con LZ4.
@@ -865,7 +865,7 @@ secure_keyboard_entry = false
   - `⌘+`/`⌘−` para el tamaño de fuente.
   - "Reducir movimiento" desactiva marquesina, spinners animados y scroll suave.
   - Foco visible en todos los controles.
-  - VoiceOver: el texto de la rejilla se expone como área de texto de solo lectura y las vistas tienen roles y etiquetas. Es la parte más limitada de GPUI y queda como objetivo de la fase 5, con alcance por definir.
+  - VoiceOver: el texto de la rejilla se expone como área de texto de solo lectura. Es la parte más limitada de GPUI: la fase 6 entrega un único elemento por ventana (sin roles por barra, pestaña o panel ni avisos de salida nueva); ver ADR 0007 §6g.
 
 ## 9. Plan de implementación
 

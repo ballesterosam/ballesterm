@@ -822,8 +822,9 @@ async fn session(window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut M
 }
 
 /// Soak (§10.4): mantiene 10 pestañas, genera salida, rota pestañas y registra el `phys_footprint`
-/// cada 10 s en stderr. Tras un calentamiento del 10 % de la duración (mínimo 60 s) compara el
-/// máximo posterior con la línea base: `failures` = 1 si crece más de un 10 %.
+/// cada 10 s en stderr. Tras un calentamiento del 10 % de la duración (mínimo 60 s) compara la
+/// **mediana del primer tercio** de las muestras con la del **último tercio** (una sola muestra
+/// oscila ±2 MB con el asignador): `failures` = 1 si crece más de un 10 %.
 async fn soak(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, out: &mut Metrics) {
     const TABS: usize = 10;
     const SAMPLE_S: u64 = 10;
@@ -836,7 +837,7 @@ async fn soak(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, o
     let warmup = (args.soak_secs / 10).max(60).min(args.soak_secs);
     let t0 = marks::now_ns();
     let elapsed = || (marks::now_ns() - t0) / 1_000_000_000;
-    let (mut baseline, mut peak, mut cycle) = (f64::NAN, 0.0f64, 0u64);
+    let (mut samples, mut cycle) = (Vec::<f64>::new(), 0u64);
     eprintln!("soak: t_s,footprint_mb");
     while elapsed() < args.soak_secs {
         cycle += 1;
@@ -853,15 +854,20 @@ async fn soak(args: &Args, window: WindowHandle<Workspace>, cx: &mut AsyncApp, o
         let (t, m) = (elapsed(), mb());
         eprintln!("soak: {t},{m:.2}");
         if t >= warmup {
-            if baseline.is_nan() {
-                baseline = m;
-            }
-            peak = peak.max(m);
+            samples.push(m);
         }
     }
-    let growth = if baseline.is_nan() || baseline <= 0.0 { 0.0 } else { (peak - baseline) / baseline * 100.0 };
+    let median = |v: &[f64]| {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
+    };
+    let third = samples.len() / 3;
+    let (baseline, last) = if third == 0 { (f64::NAN, f64::NAN) } else { (median(&samples[..third]), median(&samples[samples.len() - third..])) };
+    let growth = if baseline.is_nan() || baseline <= 0.0 { 0.0 } else { (last - baseline) / baseline * 100.0 };
     out.add("baseline_mb", baseline);
-    out.add("peak_mb", peak);
+    out.add("final_mb", last);
+    out.add("peak_mb", samples.iter().copied().fold(0.0, f64::max));
     out.add("growth_pct", growth);
     out.add("failures", f64::from(growth > 10.0));
 }

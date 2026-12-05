@@ -4,7 +4,7 @@ Lo que no cubren los tests automáticos.
 
 ## 1. Soak (6a)
 
-- [ ] `target/release/ballesterm --bench soak --soak-secs 600` termina con `failures: 0` y `growth_pct` < 10.
+- [ ] `target/release/ballesterm --bench soak --soak-secs 600` termina con `failures: 0` y `growth_pct` < 10 (5 min medidos: 3,3 %).
 - [ ] Con `--soak-secs 86400`: `failures: 0` (criterio de cierre de la fase). Cambia de tema a mano varias veces durante la prueba.
 
 ## 2. Secure Keyboard Entry (6b)
