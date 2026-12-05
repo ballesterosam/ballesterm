@@ -110,7 +110,7 @@ pub(super) fn map_key(key: &str, m: keys::Mods, meta: bool) -> Option<EdKey> {
         "end" => Some(End { sel }),
         "up" if !sel => Some(Up),
         "down" if !sel => Some(Down),
-        "tab" if !sel => Some(Tab),
+        "tab" => Some(Tab),
         "escape" => Some(Escape),
         _ => None,
     }
@@ -476,6 +476,8 @@ impl TerminalView {
                 s.query.clear();
                 self.refresh_search();
             }
+            // Texto normal: sigue hacia el IME (`editor_insert` lo añade a la consulta).
+            (_, false) if !k.modifiers.alt => return false,
             _ => {}
         }
         cx.notify();
@@ -687,6 +689,10 @@ impl TerminalView {
                 self.ed.editor.take();
                 self.ed.ghost = None;
                 cx.notify();
+            }
+            // Un prompt nuevo siempre libera el editor, aunque no llegara la marca B.
+            bt_term::MarkKind::PromptStart => {
+                self.ed.hold = false;
             }
             bt_term::MarkKind::CommandExecuted => {
                 self.ed.editor.take();

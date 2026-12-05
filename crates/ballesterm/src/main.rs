@@ -12,7 +12,40 @@ use bt_i18n::t;
 use bt_ui::workspace::{About, NewWindow, Quit, WorkspaceOptions};
 use gpui::{App, Application, Menu, MenuItem, OsAction};
 
+/// Desactiva el menú de acentos de macOS al mantener una tecla (`ApplePressAndHoldEnabled`) para
+/// que la tecla se repita, como en cualquier terminal. Solo afecta a esta app y debe hacerse
+/// antes de crear `NSApplication`.
+fn disable_press_and_hold() {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+    #[link(name = "Foundation", kind = "framework")]
+    unsafe extern "C" {}
+    // SAFETY: llamadas estándar al runtime de Objective-C con las firmas exactas de cada selector.
+    unsafe {
+        type Obj = *mut c_void;
+        let send_obj: unsafe extern "C" fn(Obj, Obj) -> Obj = std::mem::transmute(objc_msgSend as *const ());
+        let send_str: unsafe extern "C" fn(Obj, Obj, *const c_char) -> Obj = std::mem::transmute(objc_msgSend as *const ());
+        let send_bool: unsafe extern "C" fn(Obj, Obj, bool, Obj) = std::mem::transmute(objc_msgSend as *const ());
+        let defaults_cls = objc_getClass(c"NSUserDefaults".as_ptr());
+        let string_cls = objc_getClass(c"NSString".as_ptr());
+        if defaults_cls.is_null() || string_cls.is_null() {
+            return;
+        }
+        let defaults = send_obj(defaults_cls, sel_registerName(c"standardUserDefaults".as_ptr()));
+        let key = send_str(string_cls, sel_registerName(c"stringWithUTF8String:".as_ptr()), c"ApplePressAndHoldEnabled".as_ptr());
+        if !defaults.is_null() && !key.is_null() {
+            send_bool(defaults, sel_registerName(c"setBool:forKey:".as_ptr()), false, key);
+        }
+    }
+}
+
 fn main() {
+    disable_press_and_hold();
     let bench = bench::Args::parse();
     if bench.is_none() {
         logs::init();

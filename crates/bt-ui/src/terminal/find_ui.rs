@@ -89,6 +89,8 @@ impl TerminalView {
         }
     }
 
+    /// `true` si la tecla se consumió; el resto (texto normal) sigue hacia el IME, que lo escribe
+    /// en el campo vía `find_insert`.
     pub(super) fn find_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
         if k.modifiers.platform {
@@ -114,7 +116,9 @@ impl TerminalView {
                 }
                 self.find_step(Then::Last, cx);
             }
-            _ => {}
+            // Atajos con Control: no deben llegar al PTY mientras la barra tiene el foco.
+            (_, _) if k.modifiers.control => {}
+            _ => return false,
         }
         true
     }
