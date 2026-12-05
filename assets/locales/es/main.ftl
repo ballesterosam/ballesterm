@@ -50,3 +50,8 @@ history-import-title = ¿Importar el historial de tu shell?
 history-import-detail = Se encontró historial de { $shells }. Impórtalo una vez en ballesterm para que ↑ y ⌃R lo encuentren.
 history-import-yes = Importar
 history-import-no = Ahora no
+
+# Editor de entrada
+history-search-title = Buscar en el historial
+history-search-empty = Sin coincidencias
+history-search-hint = ↑↓ elegir · ⏎ insertar · esc cerrar

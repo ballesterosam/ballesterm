@@ -14,6 +14,8 @@ alacritty_terminal = "=0.26.0"
 polling = "3.12"
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1.13"
+unicode-width = "0.2"
+nucleo-matcher = "0.3"
 mimalloc = { version = "0.1.52", default-features = false }
 libc = "0.2"
 tracing = "0.1"

@@ -5,6 +5,7 @@ pub mod blocks;
 mod block_actions;
 pub mod boxdraw;
 mod element;
+mod input_editor;
 pub mod grid;
 pub mod keys;
 pub mod mouse;
@@ -49,7 +50,8 @@ actions!(
         BlockRerun,
         BlockToggleFold,
         BlockShare,
-        ClearPanel
+        ClearPanel,
+        InputToggleMode
     ]
 );
 
@@ -236,6 +238,9 @@ pub struct TerminalView {
     pub(crate) block_hits: Vec<(Bounds<Pixels>, bt_term::BlockId)>,
     pub(crate) chips: element::ChipCache,
 
+    /// Editor de entrada, historial con ⌃R y fantasma (§3.4).
+    pub(crate) ed: input_editor::EditorState,
+
     // Render.
     pub(crate) snap: GridSnapshot,
     pub(crate) info: Option<FrameInfo>,
@@ -362,6 +367,7 @@ impl TerminalView {
             cx.on_blur(&focus, window, |v, _, cx| v.focus_changed(false, cx)),
         ];
         let mut view = Self {
+            ed: Default::default(),
             reactor,
             settings,
             spawn_opts,
@@ -656,6 +662,22 @@ impl TerminalView {
         if self.marked.is_some() {
             return; // El IME está componiendo: la tecla es suya.
         }
+        if self.ed.search.is_some() {
+            if self.search_key(ev, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.editor_active() {
+            if self.editor_key(ev, cx) {
+                cx.stop_propagation();
+                return;
+            }
+        } else if k.key == "r" && k.modifiers.control && !k.modifiers.platform && !k.modifiers.alt && self.prompt_ready() {
+            self.open_history_search(cx);
+            cx.stop_propagation();
+            return;
+        }
         let m = keys::Mods { shift: k.modifiers.shift, alt: k.modifiers.alt, control: k.modifiers.control, platform: k.modifiers.platform };
         let mode = self.session.term().lock().mode().to_owned();
         let meta = m.alt && keys::alt_is_meta(self.settings.option_as_alt);
@@ -742,6 +764,14 @@ impl TerminalView {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
         if self.exited.is_some() || text.is_empty() {
+            return;
+        }
+        if self.ed.search.is_some() {
+            self.editor_insert(text.trim_end_matches(['\n', '\r']), cx);
+            return;
+        }
+        if self.editor_active() {
+            self.editor_insert(&text.replace("\r\n", "\n").replace('\r', "\n"), cx);
             return;
         }
         let bracketed = self.session.term().lock().mode().contains(TermMode::BRACKETED_PASTE);
@@ -1162,7 +1192,11 @@ impl gpui::EntityInputHandler for TerminalView {
     fn replace_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let had_marked = self.marked.take().is_some();
         if self.exited.is_none() && !text.is_empty() {
-            self.write_input(text.as_bytes(), cx);
+            if self.ed.search.is_some() || self.editor_active() {
+                self.editor_insert(text, cx);
+            } else {
+                self.write_input(text.as_bytes(), cx);
+            }
         }
         if had_marked {
             cx.notify();
@@ -1184,7 +1218,10 @@ impl gpui::EntityInputHandler for TerminalView {
     fn bounds_for_range(&mut self, _: std::ops::Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         // Ventana de candidatos del IME junto al cursor.
         let l = self.layout?;
-        let (row, col, _, _) = self.info?.cursor?;
+        let (row, col) = match self.editor_cursor_cell() {
+            Some(rc) => rc,
+            None => self.info?.cursor.map(|(r, c, _, _)| (r, c))?,
+        };
         let o = point(l.origin.x + l.metrics.cell_width * col as f32, l.origin.y + px(self.scroll_px) + l.metrics.line_height * row as f32);
         Some(Bounds::new(o, gpui::size(l.metrics.cell_width, l.metrics.line_height)))
     }
@@ -1230,7 +1267,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::block_toggle_fold))
             .on_action(cx.listener(Self::block_share))
             .on_action(cx.listener(Self::clear_panel))
+            .on_action(cx.listener(Self::toggle_input_mode))
             .child(TerminalElement::new(cx.entity()))
+            .children(self.search_popover())
             .when_some(self.exited, |d, code| {
                 let code = code.map_or("?".into(), |c| c.to_string());
                 d.child(

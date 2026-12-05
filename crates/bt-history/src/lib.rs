@@ -4,6 +4,7 @@
 pub mod ignore;
 pub mod import;
 pub mod index;
+pub mod search;
 pub mod store;
 
 use std::path::PathBuf;

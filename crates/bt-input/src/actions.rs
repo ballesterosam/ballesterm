@@ -67,6 +67,7 @@ pub const ACTIONS: &[ActionDef] = &[
     term("block.toggle_fold", &["cmd-alt-f"]),
     term("block.share", &["cmd-alt-s"]),
     term("panel.clear", &["cmd-shift-backspace"]),
+    term("input.toggle_mode", &["cmd-shift-i"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

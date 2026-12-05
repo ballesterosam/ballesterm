@@ -117,6 +117,15 @@ pub struct Prepaint {
     bufs: FrameBufs,
     cursor: Option<CursorPaint>,
     marked: Option<ShapedLine>,
+    editor: Option<EditorPaint>,
+}
+
+/// Overlay del editor de entrada: fondo opaco por fila, selección, texto y cursor.
+struct EditorPaint {
+    covers: Vec<Bounds<Pixels>>,
+    sels: Vec<Bounds<Pixels>>,
+    lines: Vec<(ShapedLine, gpui::Point<Pixels>)>,
+    cursor: Option<Bounds<Pixels>>,
 }
 
 struct CursorPaint {
@@ -199,6 +208,7 @@ impl Element for TerminalElement {
             layout_selection(view, &mut bufs, point(origin.x, y0), m);
             layout_blocks(view, &mut bufs, bounds, point(origin.x, y0), grid, m, window);
             let cursor = layout_cursor(view, point(origin.x, y0), m, window);
+            let editor = layout_editor(view, point(origin.x, y0), m, window);
             let marked = view.marked.as_ref().map(|t| {
                 let run = TextRun {
                     len: t.len(),
@@ -210,7 +220,7 @@ impl Element for TerminalElement {
                 };
                 window.text_system().shape_line(SharedString::from(t.clone()), px(view.settings().font_size), &[run], None)
             });
-            Prepaint { origin: point(origin.x, y0), grid, metrics: m, seq, bufs, cursor, marked }
+            Prepaint { origin: point(origin.x, y0), grid, metrics: m, seq, bufs, cursor, marked, editor }
         })
     }
 
@@ -303,6 +313,26 @@ impl Element for TerminalElement {
                 window.paint_quad(quad);
                 if let (Some(g), CursorShape::Block, true) = (&c.glyph, c.shape, focused) {
                     let _ = g.paint(cell.origin, m.line_height, window, cx);
+                }
+            }
+            if let Some(ed) = &pp.editor {
+                for b in &ed.covers {
+                    window.paint_quad(fill(*b, rgb(palette_bg)));
+                }
+                let sel: Hsla = rgb(theme_c.selection).into();
+                for b in &ed.sels {
+                    window.paint_quad(fill(*b, sel.opacity(0.5)));
+                }
+                for (line, o) in &ed.lines {
+                    let _ = line.paint(*o, m.line_height, window, cx);
+                }
+                if let Some(c) = ed.cursor {
+                    let color: Hsla = rgb(theme_c.cursor_color).into();
+                    if focused {
+                        window.paint_quad(fill(Bounds::new(c.origin, size(px(2.), c.size.height)), color));
+                    } else {
+                        window.paint_quad(gpui::outline(c, color, gpui::BorderStyle::Solid));
+                    }
                 }
             }
             if let (Some(line), Some(c)) = (&pp.marked, &pp.cursor) {
@@ -755,6 +785,9 @@ fn layout_cursor(view: &mut TerminalView, origin: gpui::Point<Pixels>, m: Metric
     if view.exited_code().is_some() {
         return None;
     }
+    if view.editor_visible() {
+        return None; // el cursor lo pinta el editor
+    }
     let (row, col, shape, wide) = info.cursor?;
     // Con scroll en el historial el cursor queda fuera de la vista; con parpadeo, oculto a ratos.
     if view.blink_running() && !view.blink_on {
@@ -782,4 +815,60 @@ fn layout_cursor(view: &mut TerminalView, origin: gpui::Point<Pixels>, m: Metric
         })
         .flatten();
     Some(CursorPaint { bounds, shape, glyph })
+}
+
+/// Pinta el texto del editor sobre la rejilla, desde la posición del cursor del PTY (tras el prompt).
+fn layout_editor(view: &mut TerminalView, origin: gpui::Point<Pixels>, m: Metrics, window: &mut Window) -> Option<EditorPaint> {
+    use unicode_width::UnicodeWidthStr;
+    if !view.editor_visible() {
+        view.ed.anchor = None;
+        view.ed.cursor_cell = None;
+        return None;
+    }
+    let active = view.editor_active();
+    if active || view.ed.anchor.is_none() {
+        let (r, c, _, _) = view.info?.cursor?;
+        view.ed.anchor = Some((r, c));
+    }
+    let (row0, col0) = view.ed.anchor?;
+    let cols = view.snap.cols;
+    let mut rows = std::mem::take(&mut view.ed.rows);
+    let text = view.ed.editor.text();
+    let pos = bt_input::wrap::layout(text, view.ed.editor.cursor(), col0, cols, &mut rows);
+    let sel = view.ed.editor.selection();
+    let (fg, muted) = (rgb(view.palette.fg), rgb(view.theme.muted));
+    let font = view.fonts[0].clone();
+    let fs = px(view.settings().font_size);
+    let mut out = EditorPaint { covers: Vec::new(), sels: Vec::new(), lines: Vec::new(), cursor: None };
+    let n = rows.len();
+    for (i, r) in rows.iter().enumerate() {
+        let y = origin.y + m.line_height * (row0 + i) as f32;
+        let x = origin.x + m.cell_width * r.col0 as f32;
+        out.covers.push(Bounds::new(point(x, y), size(m.cell_width * cols.saturating_sub(r.col0) as f32, m.line_height)));
+        let seg = &text[r.start..r.end];
+        if !seg.is_empty() {
+            let run = TextRun { len: seg.len(), font: font.clone(), color: fg.into(), background_color: None, underline: None, strikethrough: None };
+            out.lines.push((window.text_system().shape_line(SharedString::from(seg.to_owned()), fs, &[run], None), point(x, y)));
+        }
+        let (a, b) = (sel.start.max(r.start), sel.end.min(r.end));
+        if a < b {
+            let xa = x + m.cell_width * text[r.start..a].width() as f32;
+            let xb = x + m.cell_width * text[r.start..b].width() as f32;
+            out.sels.push(Bounds::new(point(xa, y), size(xb - xa, m.line_height)));
+        }
+        if i + 1 == n && active && view.ed.editor.at_end() {
+            if let Some(g) = view.ed.ghost.as_deref().and_then(|g| g.lines().next()).filter(|g| !g.is_empty()) {
+                let gx = x + m.cell_width * seg.width() as f32;
+                let run = TextRun { len: g.len(), font: font.clone(), color: muted.into(), background_color: None, underline: None, strikethrough: None };
+                out.lines.push((window.text_system().shape_line(SharedString::from(g.to_owned()), fs, &[run], None), point(gx, y)));
+            }
+        }
+    }
+    let (cr, cc) = (row0 + pos.row, pos.col);
+    view.ed.cursor_cell = Some((cr, cc));
+    if active && !(view.blink_running() && !view.blink_on) {
+        out.cursor = Some(Bounds::new(point(origin.x + m.cell_width * cc as f32, origin.y + m.line_height * cr as f32), size(m.cell_width, m.line_height)));
+    }
+    view.ed.rows = rows;
+    Some(out)
 }

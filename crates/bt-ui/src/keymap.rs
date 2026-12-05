@@ -59,6 +59,7 @@ fn binding(id: &str, keys: &str, ctx: Option<&str>) -> Option<KeyBinding> {
         "block.toggle_fold" => KeyBinding::new(keys, terminal::BlockToggleFold, ctx),
         "block.share" => KeyBinding::new(keys, terminal::BlockShare, ctx),
         "panel.clear" => KeyBinding::new(keys, terminal::ClearPanel, ctx),
+        "input.toggle_mode" => KeyBinding::new(keys, terminal::InputToggleMode, ctx),
         _ => return None,
     })
 }

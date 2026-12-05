@@ -8,3 +8,4 @@ publish.workspace = true
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled"] }
 tracing.workspace = true
+nucleo-matcher.workspace = true

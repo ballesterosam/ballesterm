@@ -1,6 +1,8 @@
 //! Modelo del editor de línea (sin GPUI). Offsets en bytes UTF-8, movimiento por grafemas.
 
 pub mod actions;
+pub mod editor;
+pub mod wrap;
 
 use std::ops::Range;
 

@@ -20,6 +20,7 @@ const TO_END: u64 = u64::MAX / 4;
 impl TerminalView {
     /// Un cambio de prompt dispara la lectura de la rama git del cwd, fuera del hilo de UI.
     pub(super) fn on_shell_mark(&mut self, mark: ShellMark, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_on_mark(&mark.kind, cx);
         match mark.kind {
             MarkKind::CommandFinished(_) => self.record_history(),
             MarkKind::PromptStart => self.offer_history_import(window, cx),
