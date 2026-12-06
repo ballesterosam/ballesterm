@@ -280,3 +280,21 @@ note-image-loading = Cargando imagen…
 note-image-failed = No se pudo cargar la imagen: { $path }
 note-image-remote = Imagen remota (no se descarga): { $name }
 a11y-terminal = Terminal: { $title }
+
+# Sesiones guardadas
+menu-sessions = Sesiones
+menu-session-save = Guardar la pestaña actual como sesión…
+menu-session-delete = Eliminar sesión
+menu-session-none = No hay sesiones guardadas
+session-save = Guardar sesión…
+session-heading = Guardar sesión
+session-name-placeholder = Nombre de la sesión
+session-overwrite = Ya existe una sesión con ese nombre y se sustituirá
+session-go = Guardar
+session-saved = Sesión «{ $name }» guardada
+session-save-failed = Esta pestaña no se puede guardar como sesión
+session-deleted = Sesión «{ $name }» eliminada
+session-missing = La sesión «{ $name }» ya no existe
+session-delete = Eliminar sesión
+session-delete-confirm = ¿Eliminar la sesión «{ $name }»? No se puede deshacer.
+session-delete-ok = Eliminar

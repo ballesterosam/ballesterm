@@ -12,6 +12,7 @@ pub mod note;
 pub mod note_editor;
 pub mod pane_tree;
 pub mod preview;
+pub mod saved_sessions;
 pub mod session;
 pub mod settings;
 pub mod terminal;

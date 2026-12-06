@@ -80,7 +80,8 @@ ballesterm es un emulador de terminal nativo para macOS escrito en Rust. Se insp
 - **Hover:** si el título no cabe, se desplaza en marquesina (30 pt/s, pausa de 1 s en cada extremo). Aparece también el botón ×. La marquesina se desactiva con "Reducir movimiento".
 - **Reordenar:** arrastrando la fila con el asa ⋮⋮, o con `⌘⌥↑/↓`.
 - **Insignias:** número de agentes esperando en esa pestaña.
-- **Menú contextual:** renombrar (fija el título manualmente), duplicar (mismo cwd), cerrar, cerrar otras, mover a ventana nueva.
+- **Menú contextual:** renombrar (fija el título manualmente), duplicar (mismo cwd), guardar sesión… (§3.12), cerrar, cerrar otras, mover a ventana nueva.
+- **Clic derecho en el fondo de la barra:** menú de sesiones guardadas (§3.12).
 - `+` abre una pestaña nueva en el cwd del panel activo (configurable: `home` o `cwd`).
 - Cerrar una pestaña con procesos vivos pide confirmación, salvo que solo esté el shell en reposo.
 
@@ -332,6 +333,11 @@ Modal sobre la terminal. Se navega con teclado (`↑↓` mover, `⏎` entrar en 
 
 - `⌘N` abre una ventana nueva y `⌘⇧N`, una ventana nueva en el cwd actual.
 - **Restaurar sesión:** al cerrar se guardan las ventanas, las pestañas, el árbol de paneles, el cwd de cada panel, las notas abiertas y el tamaño de las barras laterales en `~/Library/Application Support/ballesterm/session.json`. No se restauran procesos ni scrollback.
+- **Sesiones guardadas:** se graba el estado de una pestaña ya abierta (árbol de paneles, proporciones, direcciones y cwd de cada panel; las notas no se incluyen) con un nombre, en `~/Library/Application Support/ballesterm/sessions.json`. No hay un editor de sesiones: se graba la pestaña tal como está.
+  - **Guardar:** menú *Sesiones → Guardar la pestaña actual como sesión…*, o clic derecho en una pestaña → *Guardar sesión…*, o clic derecho en el fondo de la barra. Pide el nombre; si ya existe, se sustituye (el diálogo lo avisa).
+  - **Cargar:** menú *Sesiones → <nombre>*, o clic derecho en el fondo de la barra → <nombre>. Abre una pestaña nueva, justo después de la activa, con la disposición guardada. Un cwd que ya no existe se sustituye por el de una pestaña nueva.
+  - **Eliminar:** menú *Sesiones → Eliminar sesión → <nombre>*, o el × de la fila en el menú del fondo de la barra. Pide confirmación.
+  - La lista se lee en segundo plano al arrancar y los menús usan una caché en memoria; las escrituras van al pool de fondo.
 - Cerrar la última ventana no cierra la app (comportamiento de macOS). `⌘Q` pide confirmación si hay procesos vivos.
 
 ## 4. Atajos de teclado

@@ -105,6 +105,8 @@ fn main() {
             bt_ui::settings::watch(cx);
             bt_ui::agents::install(cx, helper.clone(), agent_rx);
             bt_ui::workspace::install(cx, reactor.clone(), session_path);
+            // Sesiones guardadas: la lectura va al pool de fondo; no se lee en el bench.
+            bt_ui::saved_sessions::init(cx, bt_config::saved_sessions::SavedSessions::default_path());
         }
         cx.on_action(|_: &Quit, cx| bt_ui::workspace::quit(cx));
         cx.on_action(|_: &NewWindow, cx| {
@@ -142,6 +144,8 @@ fn main() {
                 install_menus(cx);
                 // Un cambio de idioma en caliente reescribe el menú.
                 cx.observe_global::<bt_ui::settings::Settings>(install_menus).detach();
+                // Guardar, borrar o terminar de leer las sesiones guardadas reescribe el menú.
+                bt_ui::saved_sessions::observe(cx, install_menus);
             });
         })
         .detach();
@@ -189,6 +193,19 @@ fn main() {
 }
 
 fn install_menus(cx: &mut App) {
+    // Sesiones guardadas: «Guardar», una entrada por sesión (cargar) y el submenú de borrado.
+    let sessions = bt_ui::saved_sessions::names(cx);
+    let mut session_items = vec![MenuItem::action(t!("menu-session-save"), bt_ui::workspace::SaveSession), MenuItem::separator()];
+    session_items.extend(sessions.iter().map(|n| MenuItem::action(n.clone(), bt_ui::saved_sessions::LoadSession { name: n.clone() })));
+    if sessions.is_empty() {
+        session_items.push(MenuItem::action(t!("menu-session-none"), gpui::NoAction));
+    } else {
+        session_items.push(MenuItem::separator());
+        session_items.push(MenuItem::submenu(Menu {
+            name: t!("menu-session-delete").into(),
+            items: sessions.iter().map(|n| MenuItem::action(n.clone(), bt_ui::saved_sessions::DeleteSession { name: n.clone() })).collect(),
+        }));
+    }
     cx.set_menus(vec![
         Menu {
             name: "ballesterm".into(),
@@ -202,6 +219,7 @@ fn install_menus(cx: &mut App) {
                 MenuItem::os_action(t!("menu-select-all"), bt_ui::terminal::SelectAll, OsAction::SelectAll),
             ],
         },
+        Menu { name: t!("menu-sessions").into(), items: session_items },
         Menu { name: t!("menu-shell").into(), items: vec![MenuItem::action(t!("menu-new-window"), NewWindow), MenuItem::action(t!("tab-new"), bt_ui::workspace::NewTab), MenuItem::action(t!("pane-split-right"), bt_ui::workspace::SplitRight), MenuItem::action(t!("pane-split-down"), bt_ui::workspace::SplitDown), MenuItem::action(t!("menu-close"), bt_ui::workspace::ClosePane)] },
     ]);
 }

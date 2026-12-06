@@ -29,6 +29,7 @@ mod notes;
 mod palette;
 mod quick;
 mod run;
+mod sessions;
 mod wiki_view;
 use agents_view::RightPanel;
 use wiki_view::{LeftView, WikiState};
@@ -38,7 +39,7 @@ actions!(app, [Quit, About, NewWindow, InstallCli]);
 actions!(
     workspace,
     [
-        ToggleAgents, TogglePorts, ToggleWiki, WikiNewNote, WikiNewFolder, WikiOpen, WikiSearch, OpenPalette, ToggleActivity, JumpWaiting, AgentsInstall, AgentsUninstall, ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
+        ToggleAgents, TogglePorts, ToggleWiki, WikiNewNote, WikiNewFolder, WikiOpen, WikiSearch, OpenPalette, ToggleActivity, JumpWaiting, AgentsInstall, AgentsUninstall, SaveSession, ToggleSidebar, ClosePane, FontIncrease, FontDecrease, FontReset, NewTab, CloseTab, CloseOtherTabs, NextTab, PrevTab, MoveTabUp,
         MoveTabDown, SplitRight, SplitDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPaneDown, ResizePaneLeft, ResizePaneRight,
         ResizePaneUp, ResizePaneDown, ZoomPane, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, GotoTab9
     ]
@@ -168,6 +169,9 @@ pub struct Workspace {
     runs: HashMap<PaneId, run::RunSession>,
     quick: Option<quick::Quick>,
     save_dlg: Option<quick::SaveDlg>,
+    /// Menú del fondo de la barra de pestañas (sesiones guardadas): posición del clic.
+    bar_menu: Option<Point<Pixels>>,
+    session_dlg: Option<sessions::SessionDlg>,
     toast_seen: u64,
     _subs: Vec<Subscription>,
 }
@@ -309,6 +313,8 @@ impl Workspace {
             runs: HashMap::new(),
             quick: None,
             save_dlg: None,
+            bar_menu: None,
+            session_dlg: None,
             toast_seen: 0,
             _subs: Vec::new(),
         };
@@ -434,11 +440,7 @@ impl Workspace {
         let tabs = self
             .tabs
             .iter()
-            .map(|t| TabState {
-                name: t.name.as_ref().map(|n| n.to_string()),
-                active_pane: t.tree.leaves().iter().position(|&l| l == t.active_pane).unwrap_or(0),
-                root: Self::node_state(&t.tree.root, t, cx),
-            })
+            .map(|t| Self::tab_state(t, cx))
             .collect();
         WindowState { bounds: self.bounds, active_tab: self.active, tabs, left_wiki: self.left == LeftView::Wiki }
     }
@@ -700,6 +702,7 @@ impl Workspace {
         self.active = ix;
         self.renaming = None;
         self.menu = None;
+        self.bar_menu = None;
         window.focus(&tab.active_focus(cx));
         let id = tab.active_pane;
         self.wiki_sync_roots(cx);
@@ -1159,7 +1162,23 @@ impl Workspace {
             .border_color(rgb(th.border))
             .child(self.left_header(cx))
             .child(match self.left {
-                LeftView::Tabs => div().id("tab-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element(),
+                LeftView::Tabs => div()
+                    .id("tab-list")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|ws, ev: &gpui::MouseDownEvent, _, cx| {
+                            ws.menu = None;
+                            ws.bar_menu = Some(ev.position);
+                            cx.notify();
+                        }),
+                    )
+                    .children(rows)
+                    .into_any_element(),
                 LeftView::Wiki => self.wiki_panel(cx),
             })
     }
@@ -1208,6 +1227,9 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |ws, ev: &gpui::MouseDownEvent, _, cx| {
+                    // El fondo de la barra tiene su propio menú: este no debe llegar a él.
+                    cx.stop_propagation();
+                    ws.bar_menu = None;
                     ws.menu = Some((id, ev.position));
                     cx.notify();
                 }),
@@ -1287,6 +1309,7 @@ impl Workspace {
                         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         .child(item("m-rename", t!("tab-rename"), |ws, id, w, cx| ws.start_rename(id, w, cx)))
                         .child(item("m-dup", t!("tab-duplicate"), |ws, id, w, cx| ws.duplicate(id, w, cx)))
+                        .child(item("m-save-session", t!("session-save"), |ws, id, w, cx| ws.open_session_dialog(id, w, cx)))
                         .child(item("m-close", t!("tab-close"), |ws, id, w, cx| {
                             if let Some(ix) = ws.index_of(id) {
                                 ws.close_tab(ix, false, w, cx);
@@ -1368,6 +1391,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &AgentsInstall, window, cx| ws.integrations(true, window, cx)))
             .on_action(cx.listener(|ws, _: &AgentsUninstall, window, cx| ws.integrations(false, window, cx)))
             .on_action(cx.listener(|ws, _: &NewTab, window, cx| ws.new_tab(window, cx)))
+            .on_action(cx.listener(|ws, _: &SaveSession, window, cx| {
+                if let Some(id) = ws.tabs.get(ws.active).map(|t| t.id) {
+                    ws.open_session_dialog(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|ws, a: &crate::saved_sessions::LoadSession, window, cx| ws.load_session(&a.name, window, cx)))
+            .on_action(cx.listener(|ws, a: &crate::saved_sessions::DeleteSession, window, cx| ws.delete_session(&a.name, window, cx)))
             // ⌘W cierra el panel activo (y la pestaña si era el último).
             .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_pane(window, cx)))
             .on_action(cx.listener(|ws, _: &SplitRight, window, cx| ws.split(Axis::Horizontal, window, cx)))
@@ -1415,10 +1445,12 @@ impl Render for Workspace {
                     .children(self.right_bar(cx)),
             )
             .children(self.context_menu(cx))
+            .children(self.bar_menu_view(cx))
             .children(self.wiki_menu(cx))
             .children(self.activity_popover(cx))
             .children(self.quick_view(cx))
             .children(self.save_dialog_view(cx))
+            .children(self.session_dialog_view(cx))
             .children(self.toast_view(cx))
     }
 }

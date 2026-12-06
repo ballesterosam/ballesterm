@@ -280,3 +280,21 @@ note-image-loading = Loading image…
 note-image-failed = Could not load the image: { $path }
 note-image-remote = Remote image (not downloaded): { $name }
 a11y-terminal = Terminal: { $title }
+
+# Saved sessions
+menu-sessions = Sessions
+menu-session-save = Save current tab as session…
+menu-session-delete = Delete session
+menu-session-none = No saved sessions
+session-save = Save session…
+session-heading = Save session
+session-name-placeholder = Session name
+session-overwrite = A session with this name already exists and will be replaced
+session-go = Save
+session-saved = Session “{ $name }” saved
+session-save-failed = This tab can't be saved as a session
+session-deleted = Session “{ $name }” deleted
+session-missing = Session “{ $name }” no longer exists
+session-delete = Delete session
+session-delete-confirm = Delete session “{ $name }”? This can't be undone.
+session-delete-ok = Delete

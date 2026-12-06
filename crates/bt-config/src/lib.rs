@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub mod saved_sessions;
 pub mod session;
 pub mod theme;
 pub mod watch;
