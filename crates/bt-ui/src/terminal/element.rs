@@ -878,7 +878,9 @@ fn layout_editor(view: &mut TerminalView, origin: gpui::Point<Pixels>, m: Metric
     let text = view.ed.editor.text();
     let pos = bt_input::wrap::layout(text, view.ed.editor.cursor(), col0, cols, &mut rows);
     let sel = view.ed.editor.selection();
-    let (fg, muted) = (rgb(view.palette.fg), rgb(view.theme.muted));
+    // La sugerencia va bastante más tenue que el texto escrito (y que `muted`, que cumple AA):
+    // debe notarse que no es texto ya introducido.
+    let (fg, muted) = (rgb(view.palette.fg), rgb(bt_config::theme::mix(view.palette.fg, view.palette.bg, 0.6)));
     let font = view.fonts[0].clone();
     let fs = px(view.settings().font_size);
     let mut out = EditorPaint { covers: Vec::new(), sels: Vec::new(), lines: Vec::new(), cursor: None };

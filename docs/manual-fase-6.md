@@ -64,3 +64,4 @@ Lo que no cubren los tests automáticos.
 - [ ] Clic con el botón central pega el portapapeles en el panel (con confirmación si son varias líneas y el programa no admite bracketed paste). En apps con ratón (vim, htop) el clic central va a la app; con ⇧ pulsado se pega.
 - [ ] Triple clic en una línea y pegar (⌘V o botón central) en el prompt: no queda ningún salto de línea invisible; ⌫ borra el texto pegado carácter a carácter.
 - [ ] Seleccionar con el ratón arrastrando un poco más allá del final de una palabra o línea, copiar y pegar: ⌫ borra el texto pegado carácter a carácter (no hay espacios finales invisibles).
+- [ ] La sugerencia del editor (texto fantasma tras lo escrito) se ve claramente más tenue que el texto escrito, en un tema claro y en uno oscuro.
