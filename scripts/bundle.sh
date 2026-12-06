@@ -12,6 +12,7 @@ cargo build --release -p ballesterm -p ballesterm-helper -p ballesterm-hook
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/ballesterm "$APP/Contents/MacOS/ballesterm"
+cp assets/icon/ballesterm.icns "$APP/Contents/Resources/ballesterm.icns"
 # Sin información de depuración en el bundle (§5.1); el binario de target/ la conserva para perfilar.
 strip -S "$APP/Contents/MacOS/ballesterm"
 # Auxiliar (§6.1) y hook de los agentes (§6.9): viven junto al ejecutable principal.
@@ -28,6 +29,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.ballesterm.app</string>
   <key>CFBundleName</key><string>ballesterm</string>
   <key>CFBundleDisplayName</key><string>ballesterm</string>
+  <key>CFBundleIconFile</key><string>ballesterm</string>
   <key>CFBundleExecutable</key><string>ballesterm</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
