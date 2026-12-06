@@ -1007,6 +1007,12 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        // Botón central: pega el portapapeles (que ya contiene la selección si `copy_on_select`).
+        if button == mouse::Button::Middle {
+            self.paste(&Paste, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if button != mouse::Button::Left {
             return;
         }

@@ -27,6 +27,7 @@ Lo que no cubren los tests automáticos.
 - [ ] Escribir «nueva pes» deja «Nueva pestaña» arriba; ⏎ la ejecuta y el foco vuelve al terminal.
 - [ ] Una acción de panel (dividir) y una de la wiki se ejecutan en la pestaña activa.
 - [ ] Escribir un título de nota muestra la nota; ⏎ la abre. Una pestaña abierta aparece como «Pestaña» y ⏎ cambia a ella.
+- [ ] Escribir en la paleta (p. ej. «too») nunca cambia el tema; solo ↑/↓ sobre una fila «Tema: …» lo previsualiza.
 - [ ] Con «Tema: …»: ↑/↓ cambia el tema en vivo; Esc lo deshace; ⏎ lo conserva hasta que se recargue `config.toml`.
 - [ ] Con un atajo cambiado en `[keybindings]`, la paleta muestra el nuevo.
 
@@ -56,3 +57,8 @@ Lo que no cubren los tests automáticos.
 - [ ] VoiceOver (⌘F5): al enfocar la ventana anuncia «Terminal: …» como área de texto; con VO+↓ lee el contenido visible del terminal (cambiar de pestaña cambia el texto).
 - [ ] Con VoiceOver activo, escribir y que salga salida no bloquea ni cuelga la app (comprobar que el proveedor no entra en conflicto con el dibujado).
 - [ ] Los campos de texto (⌘K, ⌘P, renombrar) muestran el borde de acento al tener el foco.
+
+## 8. Ratón (copiar al seleccionar y pegar con el botón central)
+
+- [ ] Seleccionar texto (arrastrar, doble o triple clic) lo copia al portapapeles sin ⌘C (`terminal.copy_on_select`, activo por defecto).
+- [ ] Clic con el botón central pega el portapapeles en el panel (con confirmación si son varias líneas y el programa no admite bracketed paste). En apps con ratón (vim, htop) el clic central va a la app; con ⇧ pulsado se pega.

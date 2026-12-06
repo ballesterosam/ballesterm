@@ -163,6 +163,9 @@ impl Workspace {
             q.restore_theme = None;
         }
         self.close_quick(window, cx);
+        if let Kind::Theme(name) = &kind {
+            settings::apply_theme_name(cx, name);
+        }
         match kind {
             Kind::Note => self.open_note_path(path, false, window, cx),
             Kind::Tab(ix) => self.goto(ix, window, cx),

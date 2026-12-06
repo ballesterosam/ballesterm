@@ -143,11 +143,19 @@ impl Workspace {
             q.items = items;
             q.sel = 0;
         }
-        self.palette_preview(cx);
+        // Escribir nunca cambia el tema: la vista previa solo se activa al moverse con ↑/↓.
+        self.palette_restore(cx);
         cx.notify();
     }
 
-    /// Vista previa en vivo: el tema seleccionado se aplica; si se sale de un tema, se restaura.
+    /// Vuelve al tema configurado al abrir la paleta.
+    fn palette_restore(&mut self, cx: &mut Context<Self>) {
+        if let Some(name) = self.quick.as_ref().and_then(|q| q.restore_theme.clone()) {
+            settings::apply_theme_name(cx, &name);
+        }
+    }
+
+    /// Vista previa en vivo (solo al navegar con ↑/↓): el tema seleccionado se aplica; si se sale de un tema, se restaura.
     pub(super) fn palette_preview(&mut self, cx: &mut Context<Self>) {
         let Some(q) = &self.quick else { return };
         if !q.palette {
