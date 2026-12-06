@@ -874,7 +874,9 @@ impl TerminalView {
             return;
         }
         if self.editor_active() {
-            self.editor_insert(&text.replace("\r\n", "\n").replace('\r', "\n"), cx);
+            // Sin saltos de línea al final: una selección de línea entera (triple clic) los lleva y,
+            // invisibles, harían que ⌫ solo moviera el cursor sin borrar nada a la vista.
+            self.editor_insert(text.trim_end_matches(['\n', '\r']).replace("\r\n", "\n").replace('\r', "\n").as_str(), cx);
             return;
         }
         let bracketed = self.session.term().lock().mode().contains(TermMode::BRACKETED_PASTE);
@@ -927,6 +929,12 @@ impl TerminalView {
             return;
         }
         if let Some(text) = self.session.term().lock().selection_to_string().filter(|t| !t.is_empty()) {
+            // La copia automática no arrastra el salto de línea final (triple clic): al pegar no
+            // ejecuta la línea ni deja un salto invisible. ⌘C copia la selección tal cual.
+            let text = text.trim_end_matches(['\n', '\r']).to_owned();
+            if text.is_empty() {
+                return;
+            }
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
