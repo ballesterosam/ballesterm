@@ -56,6 +56,16 @@ impl TerminalView {
         .detach();
     }
 
+    /// `true` si el proceso en primer plano es un cliente de sesión remota (ssh, mosh…).
+    fn remote_session(&self) -> bool {
+        let shell = self.session.pid();
+        self.session
+            .foreground_pid()
+            .filter(|&p| p != shell)
+            .and_then(bt_term::procinfo::name)
+            .is_some_and(|n| is_remote_client(&n))
+    }
+
     /// Estado para enviar comandos desde fuera (notas).
     pub fn run_state(&self) -> super::RunState {
         use super::RunState::*;
@@ -70,6 +80,9 @@ impl TerminalView {
         }
         match self.session.with_blocks(|s| s.state()) {
             ShellState::Prompt { input_ready: true } => Ready,
+            // `ssh host` deja el bloque local abierto (133;C sin 133;D): el shell remoto no emite
+            // marcas, así que se trata como sin integración en vez de «ocupado».
+            ShellState::Running if self.remote_session() => NoIntegration,
             ShellState::Running | ShellState::Prompt { .. } => Busy,
             ShellState::Unknown => NoIntegration,
         }
@@ -279,5 +292,23 @@ impl TerminalView {
     /// Rama git del cwd actual (para el subtítulo de la pestaña).
     pub fn git_branch(&self) -> Option<&str> {
         self.git_branch.as_deref()
+    }
+}
+
+/// Clientes de sesión remota: dentro hay otro shell que acepta comandos aunque el local siga «ejecutando».
+fn is_remote_client(name: &str) -> bool {
+    matches!(name, "ssh" | "autossh" | "mosh-client" | "et" | "telnet")
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::is_remote_client;
+
+    #[test]
+    fn detecta_clientes_remotos() {
+        assert!(is_remote_client("ssh"));
+        assert!(is_remote_client("mosh-client"));
+        assert!(!is_remote_client("sshd"));
+        assert!(!is_remote_client("vim"));
     }
 }
