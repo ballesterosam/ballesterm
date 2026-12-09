@@ -111,6 +111,7 @@ fn main() {
                     out.send(&FromHelper::Hello { v: PROTOCOL_VERSION, pid: own as u32 });
                     quotas.forget();
                     quotas.read_codex();
+                    quotas.read_agy();
                     if v != PROTOCOL_VERSION {
                         out.send(&FromHelper::Error { msg: format!("versión de protocolo {v} no soportada (se habla {PROTOCOL_VERSION})") });
                     }

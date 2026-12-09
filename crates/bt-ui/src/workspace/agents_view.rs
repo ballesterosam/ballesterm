@@ -2,8 +2,8 @@
 //! campos privados.
 
 use super::*;
-use crate::agents::{self, Row};
-use bt_agents::{install, State};
+use crate::agents::{self, Quota, Row};
+use bt_agents::{install, Agent, State};
 use gpui::{AnyElement, ClipboardItem, KeyDownEvent};
 
 /// Sección visible de la barra derecha.
@@ -165,8 +165,11 @@ impl Workspace {
         }
     }
 
+    /// Filas en el orden en que se pintan: agrupadas por agente y, dentro, por urgencia.
     fn agent_rows(&self, cx: &App) -> Vec<Row> {
-        self.agents.as_ref().map(|m| m.read(cx).ordered()).unwrap_or_default()
+        let mut rows = self.agents.as_ref().map(|m| m.read(cx).ordered()).unwrap_or_default();
+        rows.sort_by_key(|r| r.agent); // estable: conserva el orden por urgencia
+        rows
     }
 
     // --- Mostrar / ocultar ----------------------------------------------------------------------
@@ -349,20 +352,21 @@ impl Workspace {
         let link = |id: &'static str, label: String| {
             div().id(id).text_size(px(11.)).text_color(rgb(accent)).cursor_pointer().hover(|d| d.underline()).child(label)
         };
-        let body: AnyElement = if rows.is_empty() {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .px_3()
-                .py_4()
-                .child(div().text_size(px(12.)).text_color(rgb(muted)).child(t!("agents-empty")))
-                .child(link("agents-install", t!("agents-install-link")).on_click(cx.listener(|ws, _, window, cx| ws.integrations(true, window, cx))))
-                .into_any_element()
-        } else {
-            let items: Vec<AnyElement> = rows.iter().enumerate().map(|(ix, r)| self.agent_row(ix, r, &th, cx)).collect();
-            div().id("agent-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().children(items).into_any_element()
-        };
+        let mut items = self.agent_groups(&rows, &th, cx);
+        if rows.is_empty() {
+            items.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .px_3()
+                    .py_4()
+                    .child(div().text_size(px(12.)).text_color(rgb(muted)).child(t!("agents-empty")))
+                    .child(link("agents-install", t!("agents-install-link")).on_click(cx.listener(|ws, _, window, cx| ws.integrations(true, window, cx))))
+                    .into_any_element(),
+            );
+        }
+        let body = div().id("agent-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().children(items).into_any_element();
         div()
             .id("agents-panel")
             .key_context("AgentsPanel")
@@ -378,7 +382,6 @@ impl Workspace {
             .border_color(rgb(th.border))
             .child(div().px_3().pt_3().pb_1().text_size(px(11.)).text_color(rgb(muted)).child(heading))
             .when(!helper_up, |d| d.child(div().px_3().pb_1().text_size(px(11.)).text_color(rgb(th.warning)).child(t!("agents-helper-down"))))
-            .children(self.quota_section(&th, cx))
             .child(body)
             .child(
                 div()
@@ -400,42 +403,47 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Bloque «Cuota de uso»: una barra por ventana de cada agente que la publique. Nada si
-    /// ninguno la ha mandado aún.
-    fn quota_section(&self, th: &bt_config::theme::Theme, cx: &App) -> Option<AnyElement> {
-        let m = self.agents.as_ref()?.read(cx);
+    /// Un bloque por agente, en el orden de `Agent`: cabecera, barras de cuota (si las publica)
+    /// y debajo sus sesiones. `rows` ya viene agrupado así (ver `agent_rows`).
+    fn agent_groups(&self, rows: &[Row], th: &bt_config::theme::Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let quotas: Vec<Quota> = self.agents.as_ref().map(|m| m.read(cx).quotas().filter(|q| !q.windows.is_empty()).cloned().collect()).unwrap_or_default();
+        let mut agents: Vec<Agent> = rows.iter().map(|r| r.agent).chain(quotas.iter().map(|q| q.agent)).collect();
+        agents.sort();
+        agents.dedup();
         let now = now_secs();
-        let blocks: Vec<AnyElement> = m
-            .quotas()
-            .filter(|q| !q.windows.is_empty())
-            .map(|q| {
-                let head = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(11.))
-                    .child(div().flex_1().min_w_0().truncate().text_color(rgb(th.fg)).child(q.agent.display_name()))
-                    .child(div().flex_none().text_size(px(10.)).text_color(rgb(th.muted)).child(bt_i18n::relative_time(now.saturating_sub(q.ts))));
-                div().flex().flex_col().gap_1().child(head).children(q.windows.iter().map(|w| quota_bar(th, w, now))).into_any_element()
-            })
-            .collect();
-        if blocks.is_empty() {
-            return None;
-        }
-        Some(
-            div()
+        let mut out = Vec::new();
+        for agent in agents {
+            let quota = quotas.iter().find(|q| q.agent == agent);
+            let head = div()
                 .flex()
-                .flex_col()
+                .items_center()
                 .gap_2()
                 .px_3()
-                .pt_1()
-                .pb_2()
+                .pt_2()
+                .pb_1()
+                .text_size(px(11.))
                 .border_b_1()
                 .border_color(rgb(th.border))
-                .child(div().text_size(px(10.)).text_color(rgb(th.muted)).child(t!("quota-heading")))
-                .children(blocks)
-                .into_any_element(),
-        )
+                .child(div().flex_1().min_w_0().truncate().text_color(rgb(th.fg)).child(agent.display_name()))
+                .when_some(quota, |d, q| d.child(div().flex_none().text_size(px(10.)).text_color(rgb(th.muted)).child(bt_i18n::relative_time(now.saturating_sub(q.ts)))));
+            let bars = quota.map(|q| {
+                let mut col = div().flex().flex_col().gap_1().px_3().py_2().border_b_1().border_color(rgb(th.border));
+                let mut group = "";
+                for w in &q.windows {
+                    if !w.group.is_empty() && w.group != group {
+                        group = &w.group;
+                        col = col.child(div().pt_0p5().truncate().text_size(px(10.)).text_color(rgb(th.muted)).child(w.group.clone()));
+                    }
+                    col = col.child(quota_bar(th, w, now));
+                }
+                col
+            });
+            out.push(div().flex().flex_col().child(head).children(bars).into_any_element());
+            for (ix, r) in rows.iter().enumerate().filter(|(_, r)| r.agent == agent) {
+                out.push(self.agent_row(ix, r, th, cx));
+            }
+        }
+        out
     }
 
     fn agent_row(&self, ix: usize, r: &Row, th: &bt_config::theme::Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -854,7 +862,7 @@ mod quota_tests {
     use bt_ipc::proto::QuotaWindow;
 
     fn w(minutes: u32, used: f32, resets_at: u64) -> QuotaWindow {
-        QuotaWindow { id: "x".into(), used, resets_at, minutes }
+        QuotaWindow { id: "x".into(), used, resets_at, minutes, ..Default::default() }
     }
 
     #[test]

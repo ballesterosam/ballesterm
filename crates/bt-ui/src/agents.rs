@@ -625,7 +625,7 @@ mod tests {
     }
 
     fn quota_ev(agent: &str, used: f32) -> Event {
-        Event::Message(FromHelper::Quota { agent: agent.into(), windows: vec![QuotaWindow { id: "five_hour".into(), used, resets_at: 9, minutes: 300 }], ts: 1 })
+        Event::Message(FromHelper::Quota { agent: agent.into(), windows: vec![QuotaWindow { id: "five_hour".into(), used, resets_at: 9, minutes: 300, ..Default::default() }], ts: 1 })
     }
 
     #[test]

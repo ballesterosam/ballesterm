@@ -107,6 +107,10 @@ pub struct QuotaWindow {
     /// Duración de la ventana en minutos (0 = desconocida).
     #[serde(default)]
     pub minutes: u32,
+    /// Grupo de modelos con cuota propia dentro del mismo agente (Antigravity: «Gemini Models»…).
+    /// Vacío si el agente tiene una sola cuota.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 /// Auxiliar → principal.

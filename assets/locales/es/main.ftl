@@ -94,7 +94,6 @@ agents-install-skipped = Omitido: { $details }
 agents-install-failed = No se pudo escribir { $path }: { $error }
 agents-no-hook = No se encuentra ballesterm-hook junto a la app
 agents-stop-sent = Interrupción enviada a { $name }
-quota-heading = Cuota de uso
 quota-window-hours = { $n } h
 quota-window-days = { $n } d
 quota-window-week = Semana
