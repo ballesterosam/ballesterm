@@ -16,19 +16,79 @@ pub struct Guard {
     ino: u64,
 }
 
+impl Guard {
+    /// `true` si en la ruta sigue nuestro socket (otro proceso pudo borrarlo o sustituirlo).
+    fn owns(&self) -> bool {
+        std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_socket() && m.ino() == self.ino)
+    }
+}
+
 impl Drop for Guard {
     fn drop(&mut self) {
-        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_socket() && m.ino() == self.ino) {
+        if self.owns() {
             let _ = std::fs::remove_file(&self.path);
         }
     }
 }
 
-pub fn start(tx: std::sync::mpsc::Sender<Input>) -> io::Result<Guard> {
-    let path = bt_ipc::paths::hooks_socket_path();
-    let (listener, guard) = bind(&path)?;
-    std::thread::Builder::new().name("hooks".into()).spawn(move || serve(listener, tx))?;
-    Ok(guard)
+/// Cada cuánto, como mucho, se comprueba que el socket sigue siendo nuestro. Solo se mira al
+/// despertar por otra cosa: la comprobación nunca despierta al auxiliar en reposo.
+const CHECK_EVERY_MS: u64 = 2000;
+
+/// El socket de hooks y su vigilancia: si otro ballesterm lo sustituye y luego muere sin
+/// retirarlo, los hooks irían a un socket sin nadie escuchando. `check` lo recupera.
+pub struct Server {
+    path: PathBuf,
+    tx: std::sync::mpsc::Sender<Input>,
+    guard: Option<Guard>,
+    last_check: Option<u64>,
+    /// Ya se avisó al principal del fallo actual (no se repite hasta recuperarse).
+    reported: bool,
+}
+
+impl Server {
+    /// Crea el socket. El error, si lo hay, es para avisar al principal; `check` reintenta.
+    pub fn start(tx: std::sync::mpsc::Sender<Input>) -> (Self, Option<io::Error>) {
+        Self::start_at(bt_ipc::paths::hooks_socket_path(), tx)
+    }
+
+    fn start_at(path: PathBuf, tx: std::sync::mpsc::Sender<Input>) -> (Self, Option<io::Error>) {
+        let mut s = Server { path, tx, guard: None, last_check: None, reported: false };
+        let err = s.bind().err();
+        s.reported = err.is_some();
+        (s, err)
+    }
+
+    /// Recupera el socket si ya no es el nuestro. Devuelve un error solo la primera vez que falla
+    /// (hasta que vuelva a funcionar). `now` en ms; como mucho una comprobación cada
+    /// `CHECK_EVERY_MS`.
+    pub fn check(&mut self, now: u64) -> Option<io::Error> {
+        if self.last_check.is_some_and(|t| now.saturating_sub(t) < CHECK_EVERY_MS) {
+            return None;
+        }
+        self.last_check = Some(now);
+        if self.guard.as_ref().is_some_and(Guard::owns) {
+            return None;
+        }
+        match self.bind() {
+            Ok(()) => {
+                self.reported = false;
+                None
+            }
+            Err(e) => (!std::mem::replace(&mut self.reported, true)).then_some(e),
+        }
+    }
+
+    fn bind(&mut self) -> io::Result<()> {
+        // El socket anterior ya no está en la ruta: nadie podrá conectarse a él. Su hilo se queda
+        // bloqueado en `accept` (dormido, sin CPU); soltar el guardián no borra nada ajeno.
+        self.guard = None;
+        let (listener, guard) = bind(&self.path)?;
+        let tx = self.tx.clone();
+        std::thread::Builder::new().name("hooks".into()).spawn(move || serve(listener, tx))?;
+        self.guard = Some(guard);
+        Ok(())
+    }
 }
 
 fn bind(path: &Path) -> io::Result<(UnixListener, Guard)> {
@@ -41,10 +101,14 @@ fn bind(path: &Path) -> io::Result<(UnixListener, Guard)> {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "la carpeta del socket no es nuestra"));
     }
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    // Un socket obsoleto de un auxiliar que murió con `kill -9`. Nunca se borra otra cosa.
+    // Un socket obsoleto de un auxiliar que murió con `kill -9`. Nunca se borra otra cosa, ni el
+    // de otro ballesterm que siga abierto (si responde, es suyo).
     if let Ok(m) = std::fs::symlink_metadata(path) {
         if !m.file_type().is_socket() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "hay un fichero que no es un socket"));
+        }
+        if UnixStream::connect(path).is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AddrInUse, "lo atiende otro ballesterm"));
         }
         std::fs::remove_file(path)?;
     }
@@ -105,6 +169,80 @@ pub fn parse_hook(line: &[u8]) -> Option<HookMsg> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Carpeta temporal propia (sin dependencias); corta para no pasar del límite de 104 bytes
+    /// de las rutas de socket.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = PathBuf::from(format!("/tmp/bth-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&p).unwrap();
+            TempDir(p)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn send_hook(path: &Path, agent: &str) {
+        let mut c = UnixStream::connect(path).expect("conectar");
+        let line = format!(r#"{{"t":"hook","v":1,"agent":"{agent}","pane":"p","args":[],"stdin":"","ts":1}}"#);
+        std::io::Write::write_all(&mut c, format!("{line}\n").as_bytes()).unwrap();
+    }
+
+    fn recv_agent(rx: &std::sync::mpsc::Receiver<Input>) -> String {
+        match rx.recv_timeout(Duration::from_secs(2)).expect("hook recibido") {
+            Input::Hook(h) => h.agent,
+            _ => panic!("no es un hook"),
+        }
+    }
+
+    #[test]
+    fn a_second_server_does_not_steal_a_live_socket_and_takes_over_when_it_goes() {
+        let dir = TempDir::new();
+        let path = dir.0.join("hooks.sock");
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let (first, err) = Server::start_at(path.clone(), tx1);
+        assert!(err.is_none());
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let (mut second, err) = Server::start_at(path.clone(), tx2);
+        assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::AddrInUse));
+        assert!(second.check(10_000).is_none(), "el fallo solo se avisa una vez");
+        // La sonda de `bind` no llega como hook: el primero sigue recibiendo los de verdad.
+        send_hook(&path, "uno");
+        assert_eq!(recv_agent(&rx1), "uno");
+        drop(first);
+        assert!(!path.exists(), "el primero retira su socket al salir");
+        assert!(second.check(10_000).is_none(), "respeta el intervalo entre comprobaciones");
+        assert!(second.check(12_000).is_none());
+        send_hook(&path, "dos");
+        assert_eq!(recv_agent(&rx2), "dos");
+    }
+
+    #[test]
+    fn recovers_when_its_socket_is_replaced_by_a_dead_one() {
+        let dir = TempDir::new();
+        let path = dir.0.join("hooks.sock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut server, err) = Server::start_at(path.clone(), tx);
+        assert!(err.is_none());
+        // Otro proceso lo sustituye y muere sin retirarlo: queda un socket sin nadie escuchando.
+        std::fs::remove_file(&path).unwrap();
+        drop(UnixListener::bind(&path).unwrap());
+        assert!(UnixStream::connect(&path).is_err());
+        assert!(server.check(0).is_none());
+        send_hook(&path, "tres");
+        assert_eq!(recv_agent(&rx), "tres");
+        assert!(server.check(5_000).is_none(), "sigue siendo el suyo: no se toca");
+        send_hook(&path, "cuatro");
+        assert_eq!(recv_agent(&rx), "cuatro");
+    }
 
     #[test]
     fn accepts_a_wellformed_hook() {

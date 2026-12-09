@@ -60,13 +60,10 @@ fn main() {
     let out = Out(Arc::new(Mutex::new(stream.try_clone().expect("clonar el socket"))));
     let (tx, rx) = mpsc::channel::<Input>();
 
-    let hooks_guard = match hooks::start(tx.clone()) {
-        Ok(g) => Some(g),
-        Err(e) => {
-            out.send(&FromHelper::Error { msg: format!("hooks.sock: {e}") });
-            None
-        }
-    };
+    let (mut hooks_server, err) = hooks::Server::start(tx.clone());
+    if let Some(e) = err {
+        out.send(&FromHelper::Error { msg: format!("hooks.sock: {e}") });
+    }
 
     // Lector del socket del principal.
     let reader_tx = tx;
@@ -137,6 +134,9 @@ fn main() {
             Err(RecvTimeoutError::Timeout) => {}
         }
         let t = now();
+        if let Some(e) = hooks_server.check(t) {
+            out.send(&FromHelper::Error { msg: format!("hooks.sock: {e}") });
+        }
         out.send_all(engine.tick(t));
         if ports.due(t)
             && let Some(m) = ports.scan(t, &engine.pane_shells())
@@ -149,5 +149,5 @@ fn main() {
         }
     }
     // EOF: el principal se fue. Se retira el socket de hooks (solo si sigue siendo el nuestro).
-    drop(hooks_guard);
+    drop(hooks_server);
 }
