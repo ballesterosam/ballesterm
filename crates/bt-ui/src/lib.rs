@@ -8,6 +8,7 @@ pub mod complete;
 pub mod history;
 pub mod images;
 pub mod keymap;
+pub mod layout;
 pub mod note;
 pub mod note_editor;
 pub mod pane_tree;

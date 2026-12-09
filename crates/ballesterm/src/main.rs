@@ -105,6 +105,7 @@ fn main() {
             bt_ui::settings::watch(cx);
             bt_ui::agents::install(cx, helper.clone(), agent_rx);
             bt_ui::workspace::install(cx, reactor.clone(), session_path);
+            bt_ui::layout::init(cx, bt_config::layout::Layout::default_path());
             // Sesiones guardadas: la lectura va al pool de fondo; no se lee en el bench.
             bt_ui::saved_sessions::init(cx, bt_config::saved_sessions::SavedSessions::default_path());
         }

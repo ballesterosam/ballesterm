@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub mod layout;
 pub mod saved_sessions;
 pub mod session;
 pub mod theme;
@@ -402,8 +403,8 @@ impl Config {
         a.padding = a.padding.clamp(0.0, 64.0);
         a.background_opacity = a.background_opacity.clamp(0.1, 1.0);
         let w = &mut self.window;
-        w.left_sidebar_width = w.left_sidebar_width.clamp(120.0, 600.0);
-        w.right_sidebar_width = w.right_sidebar_width.clamp(120.0, 800.0);
+        w.left_sidebar_width = w.left_sidebar_width.clamp(layout::LEFT_RANGE.0, layout::LEFT_RANGE.1);
+        w.right_sidebar_width = w.right_sidebar_width.clamp(layout::RIGHT_RANGE.0, layout::RIGHT_RANGE.1);
         self.terminal.scrollback_lines = self.terminal.scrollback_lines.min(MAX_SCROLLBACK);
         self.history.max_entries = self.history.max_entries.clamp(1_000, 10_000_000);
         self.wiki.autosave_ms = self.wiki.autosave_ms.clamp(100, 10_000);

@@ -336,7 +336,7 @@ impl Workspace {
 
     fn agents_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = Settings::get(cx);
-        let (th, o, width) = (s.theme.clone(), s.config.appearance.background_opacity, s.config.window.right_sidebar_width);
+        let (th, o, width) = (s.theme.clone(), s.config.appearance.background_opacity, crate::layout::width(cx, crate::layout::Side::Right));
         let rows = self.agent_rows(cx);
         let (working, waiting) = self.agents.as_ref().map(|m| m.read(cx).counts()).unwrap_or((0, 0));
         let helper_up = self.agents.as_ref().is_none_or(|m| m.read(cx).helper_up());
@@ -378,8 +378,6 @@ impl Workspace {
             .flex()
             .flex_col()
             .bg(tint(th.surface, o))
-            .border_l_1()
-            .border_color(rgb(th.border))
             .child(div().px_3().pt_3().pb_1().text_size(px(11.)).text_color(rgb(muted)).child(heading))
             .when(!helper_up, |d| d.child(div().px_3().pb_1().text_size(px(11.)).text_color(rgb(th.warning)).child(t!("agents-helper-down"))))
             .child(body)
@@ -414,17 +412,19 @@ impl Workspace {
         let mut out = Vec::new();
         for agent in agents {
             let quota = quotas.iter().find(|q| q.agent == agent);
+            // Cabecera de grupo: más grande, en negrita, sobre una banda con filo de acento para que
+            // destaque frente a las filas de sesión (13 px).
             let head = div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .px_3()
-                .pt_2()
-                .pb_1()
-                .text_size(px(11.))
+                .py_1p5()
+                .bg(rgb(th.surface_hover))
                 .border_b_1()
                 .border_color(rgb(th.border))
-                .child(div().flex_1().min_w_0().truncate().text_color(rgb(th.fg)).child(agent.display_name()))
+                .child(div().flex_none().w(px(3.)).h(px(16.)).rounded_sm().bg(rgb(th.accent)))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(15.)).font_weight(gpui::FontWeight::BOLD).text_color(rgb(th.fg)).child(agent.display_name()))
                 .when_some(quota, |d, q| d.child(div().flex_none().text_size(px(10.)).text_color(rgb(th.muted)).child(bt_i18n::relative_time(now.saturating_sub(q.ts)))));
             let bars = quota.map(|q| {
                 let mut col = div().flex().flex_col().gap_1().px_3().py_2().border_b_1().border_color(rgb(th.border));
@@ -625,7 +625,7 @@ impl Workspace {
 
     fn ports_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = Settings::get(cx);
-        let (th, o, width) = (s.theme.clone(), s.config.appearance.background_opacity, s.config.window.right_sidebar_width);
+        let (th, o, width) = (s.theme.clone(), s.config.appearance.background_opacity, crate::layout::width(cx, crate::layout::Side::Right));
         let (scanned, nweb, nother, helper_up) = match self.agents.as_ref().map(|m| m.read(cx)) {
             Some(m) => (m.ports_scanned(), m.ports_web().len(), m.ports_other().len(), m.helper_up()),
             None => (false, 0, 0, true),
@@ -663,8 +663,6 @@ impl Workspace {
             .flex()
             .flex_col()
             .bg(tint(th.surface, o))
-            .border_l_1()
-            .border_color(rgb(th.border))
             .child(div().px_3().pt_3().pb_1().text_size(px(11.)).text_color(rgb(muted)).child(heading))
             .when(!helper_up, |d| d.child(div().px_3().pb_1().text_size(px(11.)).text_color(rgb(th.warning)).child(t!("agents-helper-down"))))
             .when_some(empty, |d, text| d.child(div().px_3().py_4().text_size(px(12.)).text_color(rgb(muted)).child(text)))

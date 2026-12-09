@@ -17,6 +17,7 @@ use bt_config::session::{NodeState, SplitAxis, TabState, WindowState};
 use bt_config::NewTabCwd;
 
 use crate::pane_tree::{Axis, Dir, Node, PaneId, PaneTree, RESIZE_STEP};
+use crate::layout::{self, Side};
 use crate::session;
 use crate::note::NoteView;
 use crate::settings::{self, FontAdjust, Settings};
@@ -117,6 +118,19 @@ impl Render for DividerDrag {
         div()
     }
 }
+
+/// Borde de una barra lateral arrastrado (el fantasma no dibuja nada).
+#[derive(Clone)]
+struct SidebarDrag(Side);
+
+impl Render for SidebarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Anchura mínima que el arrastre de una barra lateral deja a la zona de paneles.
+const MIN_PANE_AREA: f32 = 240.;
 
 /// Pestaña arrastrada en la barra lateral (también hace de vista del fantasma).
 #[derive(Clone)]
@@ -250,6 +264,7 @@ fn quit_now(cx: &mut App) {
     let running = handles.iter().any(|h| h.read_with(cx, |ws, cx| ws.any_running(cx)).unwrap_or(false));
     let finish = |cx: &mut App| {
         session::flush(cx);
+        crate::layout::flush(cx);
         cx.quit();
     };
     if !(running && Settings::get(cx).config.window.confirm_close_running) {
@@ -1151,7 +1166,7 @@ impl Workspace {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Settings::get(cx);
         let (th, o) = (s.theme.clone(), s.config.appearance.background_opacity);
-        let width = s.config.window.left_sidebar_width;
+        let width = layout::width(cx, Side::Left);
         let rows: Vec<_> = (0..self.tabs.len()).map(|ix| self.tab_row(ix, &th, cx)).collect();
         div()
             .w(px(width))
@@ -1160,8 +1175,6 @@ impl Workspace {
             .flex()
             .flex_col()
             .bg(tint(th.surface, o))
-            .border_r_1()
-            .border_color(rgb(th.border))
             .child(self.left_header(cx))
             .child(match self.left {
                 LeftView::Tabs => div()
@@ -1183,6 +1196,58 @@ impl Workspace {
                     .into_any_element(),
                 LeftView::Wiki => self.wiki_panel(cx),
             })
+    }
+
+    /// Asa para ensanchar una barra lateral con el ratón; hace también de borde. Doble clic: vuelve a
+    /// la anchura del config.
+    fn sidebar_handle(&self, side: Side, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let s = Settings::get(cx);
+        let (th, o) = (&s.theme, s.config.appearance.background_opacity);
+        let (surface, line, accent) = (tint(th.surface, o), th.border, th.accent);
+        div()
+            .id(match side {
+                Side::Left => "sidebar-handle-left",
+                Side::Right => "sidebar-handle-right",
+            })
+            .flex_none()
+            .w(px(4.))
+            .h_full()
+            .bg(surface)
+            .cursor_col_resize()
+            .when(side == Side::Left, |d| d.border_r_1())
+            .when(side == Side::Right, |d| d.border_l_1())
+            .border_color(rgb(line))
+            .hover(move |d| d.border_color(rgb(accent)))
+            .on_drag(SidebarDrag(side), |d, _, _, cx| cx.new(|_| d.clone()))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |_, ev: &gpui::MouseDownEvent, _, cx| {
+                if ev.click_count == 2 {
+                    layout::set_width(cx, side, None);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn drag_sidebar(&mut self, ev: &gpui::DragMoveEvent<SidebarDrag>, cx: &mut Context<Self>) {
+        let side = ev.drag(cx).0;
+        let (x, b) = (f32::from(ev.event.position.x), ev.bounds);
+        let (left, right) = (f32::from(b.left()), f32::from(b.right()));
+        // Lo que ocupa la barra del otro lado (con su asa): la zona de paneles no baja de un mínimo.
+        let other = match side {
+            Side::Left => self.right.map(|_| layout::width(cx, Side::Right) + 4.),
+            Side::Right => self.sidebar.then(|| layout::width(cx, Side::Left) + 4.),
+        }
+        .unwrap_or(0.);
+        let room = (right - left - other - MIN_PANE_AREA - 4.).max(0.);
+        let w = match side {
+            Side::Left => x - left,
+            Side::Right => right - x,
+        };
+        let cur = layout::width(cx, side);
+        layout::set_width(cx, side, Some(w.min(room)));
+        if layout::width(cx, side) != cur {
+            cx.notify();
+        }
     }
 
     fn tab_row(&self, ix: usize, th: &bt_config::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1446,9 +1511,11 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.sidebar, |d| d.child(self.sidebar(cx)))
+                    .id("main-row")
+                    .on_drag_move(cx.listener(|ws, ev: &gpui::DragMoveEvent<SidebarDrag>, _, cx| ws.drag_sidebar(ev, cx)))
+                    .when(self.sidebar, |d| d.child(self.sidebar(cx)).child(self.sidebar_handle(Side::Left, cx)))
                     .child(div().flex_1().min_w_0().h_full().child(self.pane_area(cx)))
-                    .children(self.right_bar(cx)),
+                    .when_some(self.right_bar(cx), |d, bar| d.child(self.sidebar_handle(Side::Right, cx)).child(bar)),
             )
             .children(self.context_menu(cx))
             .children(self.bar_menu_view(cx))
