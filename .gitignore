@@ -1,3 +1,26 @@
+# Build
 target/
+**/*.rs.bk
+*.profraw
+*.profdata
+
+# Snapshots pendientes de insta
+*.snap.new
+*.pending-snap
+
+# Configuración local de Claude Code
+.claude/
+
+# Secretos y entornos locales
+.env
+.env.*
+*.pem
+*.key
+*.p12
+
+# Editores y SO
 .DS_Store
-.claude/settings.local.json
+.idea/
+.vscode/
+*.swp
+*~
