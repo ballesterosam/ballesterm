@@ -48,7 +48,7 @@ pub fn backoff(attempt: u32, base: Duration, max: Duration) -> Duration {
     base.checked_mul(1u32 << attempt.min(16)).unwrap_or(max).min(max)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// El auxiliar respondió al `hello`; `pid` es el suyo.
     Up { pid: u32 },

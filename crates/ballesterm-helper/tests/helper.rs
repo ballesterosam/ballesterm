@@ -157,6 +157,18 @@ fn hooks_are_forwarded_with_their_fields() {
 }
 
 #[test]
+fn claude_statusline_becomes_a_quota_message() {
+    let f = Fixture::start("qt");
+    f.up();
+    let stdin = r#"{"rate_limits":{"five_hour":{"used_percentage":42,"resets_at":1765300000},"seven_day":{"used_percentage":7,"resets_at":1765800000}}}"#;
+    let sent = HookMsg { agent: "claude-status".into(), pane: "external".into(), stdin: stdin.into(), ..Default::default() };
+    f.raw_hook(&sent.to_json().to_string());
+    let (agent, windows) = f.wait("Quota", |e| if let Event::Message(FromHelper::Quota { agent, windows, .. }) = e { Some((agent, windows)) } else { None });
+    assert_eq!(agent, "claude");
+    assert_eq!(windows.iter().map(|w| (w.id.as_str(), w.used)).collect::<Vec<_>>(), [("five_hour", 42.0), ("seven_day", 7.0)]);
+}
+
+#[test]
 fn spoofed_message_types_on_hooks_sock_are_dropped() {
     let f = Fixture::start("sp");
     f.up();

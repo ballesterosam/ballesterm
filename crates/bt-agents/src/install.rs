@@ -57,6 +57,13 @@ pub fn hook_command(hook: &Path, agent: Agent) -> String {
     format!("'{path}' {} 2>/dev/null || true", agent.id())
 }
 
+/// Status line de Claude Code: reenvía su JSON (con `rate_limits`) para la cuota de uso. No
+/// imprime nada, así que la línea queda vacía.
+pub fn claude_status_command(hook: &Path) -> String {
+    let path = hook.display().to_string().replace('\'', r"'\''");
+    format!("'{path}' {} 2>/dev/null || true", crate::quota::CLAUDE_STATUS)
+}
+
 /// Calcula el plan de instalar (`install = true`) o desinstalar la integración de un agente.
 pub fn plan(agent: Agent, home: &Path, hook: &Path, install: bool) -> io::Result<Plan> {
     let path = config_path(agent, home).ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "este agente no tiene integración instalable"))?;
@@ -68,7 +75,7 @@ pub fn plan(agent: Agent, home: &Path, hook: &Path, install: bool) -> io::Result
     let text = before.as_deref().unwrap_or("");
     let cmd = hook_command(hook, agent);
     let result: Result<Option<String>, String> = match (agent, install) {
-        (Agent::Claude, true) => claude_install(text, &cmd).map(Some),
+        (Agent::Claude, true) => claude_install(text, &cmd, &claude_status_command(hook)).map(Some),
         (Agent::Claude, false) => claude_uninstall(text).map(Some),
         (Agent::Antigravity, true) => antigravity_install(text, &cmd).map(Some),
         (Agent::Antigravity, false) => antigravity_uninstall(text).map(Some),
@@ -156,8 +163,17 @@ fn is_ours(handler: &Value) -> bool {
 const CLAUDE_EVENTS: [(&str, bool); 6] =
     [("SessionStart", false), ("UserPromptSubmit", false), ("PreToolUse", true), ("Notification", false), ("Stop", false), ("SessionEnd", false)];
 
-pub fn claude_install(text: &str, command: &str) -> Result<String, String> {
+/// Añade los hooks y, si el usuario no tiene ya una status line propia, la nuestra (de ella sale
+/// la cuota de uso). Una status line del usuario no se toca: solo se pierde la cuota.
+pub fn claude_install(text: &str, command: &str, status_command: &str) -> Result<String, String> {
     let mut root = parse_object(text)?;
+    match root.get("statusLine") {
+        None => {
+            root.insert("statusLine".into(), json!({ "type": "command", "command": status_command, "padding": 0 }));
+        }
+        Some(s) if is_ours(s) => root["statusLine"]["command"] = json!(status_command),
+        Some(_) => {}
+    }
     let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
     let hooks = hooks.as_object_mut().ok_or("«hooks» no es un objeto")?;
     for (event, matcher) in CLAUDE_EVENTS {
@@ -187,6 +203,9 @@ pub fn claude_uninstall(text: &str) -> Result<String, String> {
         return Ok(text.to_string());
     }
     let mut root = parse_object(text)?;
+    if root.get("statusLine").is_some_and(is_ours) {
+        root.remove("statusLine");
+    }
     if let Some(Value::Object(hooks)) = root.get_mut("hooks") {
         for entries in hooks.values_mut().filter_map(Value::as_array_mut) {
             for e in entries.iter_mut() {
@@ -318,6 +337,24 @@ mod tests {
     use super::*;
 
     const CMD: &str = "'/Apps/ballesterm-hook' claude 2>/dev/null || true";
+    const SCMD: &str = "'/Apps/ballesterm-hook' claude-status 2>/dev/null || true";
+
+    #[test]
+    fn claude_statusline_is_added_kept_if_foreign_and_removed_on_uninstall() {
+        assert_eq!(claude_status_command(Path::new("/Apps/ballesterm-hook")), SCMD);
+        let j = v(&claude_install("{}", CMD, SCMD).unwrap());
+        assert_eq!(j["statusLine"]["command"], SCMD);
+        assert_eq!(j["statusLine"]["type"], "command");
+        // La del usuario no se toca, ni al instalar ni al desinstalar.
+        let mine = r#"{"statusLine":{"type":"command","command":"~/bin/status.sh"}}"#;
+        let out = claude_install(mine, CMD, SCMD).unwrap();
+        assert_eq!(v(&out)["statusLine"]["command"], "~/bin/status.sh");
+        assert_eq!(v(&claude_uninstall(&out).unwrap()), v(mine));
+        // La nuestra se actualiza si se movió la app.
+        let once = claude_install("{}", CMD, SCMD).unwrap();
+        let moved = claude_install(&once, CMD, "'/New/ballesterm-hook' claude-status 2>/dev/null || true").unwrap();
+        assert!(v(&moved)["statusLine"]["command"].as_str().unwrap().contains("/New/"));
+    }
 
     fn v(s: &str) -> Value {
         serde_json::from_str(s).unwrap()
@@ -325,7 +362,7 @@ mod tests {
 
     #[test]
     fn claude_install_into_empty_file_adds_all_six_events() {
-        let out = claude_install("", CMD).unwrap();
+        let out = claude_install("", CMD, SCMD).unwrap();
         let j = v(&out);
         for (ev, matcher) in CLAUDE_EVENTS {
             let e = &j["hooks"][ev][0];
@@ -337,10 +374,10 @@ mod tests {
 
     #[test]
     fn claude_install_is_idempotent_and_updates_the_path() {
-        let once = claude_install("", CMD).unwrap();
-        assert_eq!(claude_install(&once, CMD).unwrap(), once);
+        let once = claude_install("", CMD, SCMD).unwrap();
+        assert_eq!(claude_install(&once, CMD, SCMD).unwrap(), once);
         let moved = "'/New/ballesterm-hook' claude 2>/dev/null || true";
-        let twice = claude_install(&once, moved).unwrap();
+        let twice = claude_install(&once, moved, "'/New/ballesterm-hook' claude-status 2>/dev/null || true").unwrap();
         assert!(!twice.contains("/Apps/"));
         assert_eq!(v(&twice)["hooks"]["Stop"].as_array().unwrap().len(), 1);
     }
@@ -354,7 +391,7 @@ mod tests {
   },
   "env": { "A": "1" }
 }"#;
-        let out = claude_install(src, CMD).unwrap();
+        let out = claude_install(src, CMD, SCMD).unwrap();
         let j = v(&out);
         assert_eq!(j["model"], "opus");
         assert_eq!(j["env"]["A"], "1");
@@ -367,21 +404,21 @@ mod tests {
     #[test]
     fn claude_uninstall_removes_only_ours_and_restores_the_original() {
         let src = r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"afplay /x.aiff"}]}]}}"#;
-        let installed = claude_install(src, CMD).unwrap();
+        let installed = claude_install(src, CMD, SCMD).unwrap();
         let back = claude_uninstall(&installed).unwrap();
         assert_eq!(v(&back), v(src));
         // Sin nada más suyo, no deja ni `hooks` vacío.
-        let only = claude_install("{}", CMD).unwrap();
+        let only = claude_install("{}", CMD, SCMD).unwrap();
         assert_eq!(v(&claude_uninstall(&only).unwrap()), v("{}"));
         assert_eq!(claude_uninstall("").unwrap(), "");
     }
 
     #[test]
     fn claude_rejects_unusable_files_without_touching_them() {
-        assert!(claude_install("not json", CMD).is_err());
-        assert!(claude_install("[1]", CMD).is_err());
-        assert!(claude_install(r#"{"hooks": 3}"#, CMD).is_err());
-        assert!(claude_install(r#"{"hooks": {"Stop": 3}}"#, CMD).is_err());
+        assert!(claude_install("not json", CMD, SCMD).is_err());
+        assert!(claude_install("[1]", CMD, SCMD).is_err());
+        assert!(claude_install(r#"{"hooks": 3}"#, CMD, SCMD).is_err());
+        assert!(claude_install(r#"{"hooks": {"Stop": 3}}"#, CMD, SCMD).is_err());
     }
 
     #[test]

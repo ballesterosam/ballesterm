@@ -94,8 +94,23 @@ pub struct AgentMsg {
     pub since: u64,
 }
 
+/// Una ventana de cuota de uso de un agente (5 h, semanal…).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    /// Identificador estable de la ventana (`five_hour`, `seven_day`, `primary`…).
+    pub id: String,
+    /// Porcentaje consumido, 0–100.
+    pub used: f32,
+    /// Segundos Unix en que se reinicia (0 = desconocido).
+    #[serde(default)]
+    pub resets_at: u64,
+    /// Duración de la ventana en minutos (0 = desconocida).
+    #[serde(default)]
+    pub minutes: u32,
+}
+
 /// Auxiliar → principal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum FromHelper {
     #[serde(rename = "hello")]
@@ -114,6 +129,10 @@ pub enum FromHelper {
     /// Servidores web y resto de puertos en escucha (una lista completa en cada cambio).
     #[serde(rename = "ports")]
     Ports { web: Vec<PortInfo>, other: Vec<PortInfo> },
+    /// Cuota de uso de un agente (es de la cuenta, no de una sesión). `ts`: segundos Unix en que
+    /// se leyó.
+    #[serde(rename = "quota")]
+    Quota { agent: String, windows: Vec<QuotaWindow>, ts: u64 },
     #[serde(rename = "signal.result")]
     SignalResult { pid: i32, ok: bool, exited: bool },
     #[serde(rename = "error")]

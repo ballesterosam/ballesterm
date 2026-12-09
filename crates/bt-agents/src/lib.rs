@@ -5,6 +5,7 @@
 pub mod adapters;
 pub mod detect;
 pub mod install;
+pub mod quota;
 pub mod tracker;
 
 pub use tracker::{Change, Key, Session, Tracker};

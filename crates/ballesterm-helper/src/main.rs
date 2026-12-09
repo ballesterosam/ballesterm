@@ -8,6 +8,7 @@
 mod engine;
 mod hooks;
 mod ports;
+mod quota;
 mod scan;
 mod signals;
 
@@ -98,6 +99,7 @@ fn main() {
     let epoch = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut engine = engine::Engine::new(epoch);
     let mut ports = ports::Ports::new();
+    let quotas = quota::Quotas::new(out.clone());
     let now = || started.elapsed().as_millis() as u64;
 
     loop {
@@ -110,6 +112,8 @@ fn main() {
             Ok(Input::Main(msg)) => match msg {
                 ToHelper::Hello { v } => {
                     out.send(&FromHelper::Hello { v: PROTOCOL_VERSION, pid: own as u32 });
+                    quotas.forget();
+                    quotas.read_codex();
                     if v != PROTOCOL_VERSION {
                         out.send(&FromHelper::Error { msg: format!("versión de protocolo {v} no soportada (se habla {PROTOCOL_VERSION})") });
                     }
@@ -122,6 +126,7 @@ fn main() {
                 ToHelper::PortsConfig { scan_interval_ms, probe_timeout_ms } => ports.on_config(scan_interval_ms, probe_timeout_ms),
                 ToHelper::PortsScan => ports.scan_now(),
             },
+            Ok(Input::Hook(h)) if quotas.on_hook(&h) => {}
             Ok(Input::Hook(h)) => {
                 out.send_all(engine.on_hook(now(), &h));
                 // El hook también se reenvía crudo (diagnóstico y adaptadores futuros).

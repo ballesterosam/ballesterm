@@ -94,6 +94,12 @@ agents-install-skipped = Skipped: { $details }
 agents-install-failed = Could not write { $path }: { $error }
 agents-no-hook = ballesterm-hook not found next to the app
 agents-stop-sent = Interrupt sent to { $name }
+quota-heading = Usage quota
+quota-window-hours = { $n } h
+quota-window-days = { $n } d
+quota-window-week = Week
+quota-resets = ↻ { $t }
+quota-reset-done = reset
 
 # Barra derecha: Puertos
 ports-heading = Ports

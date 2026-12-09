@@ -24,4 +24,5 @@ libc.workspace = true
 bt-agents.workspace = true
 bt-platform.workspace = true
 futures = "0.3"
+serde_json.workspace = true
 tracing.workspace = true

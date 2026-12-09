@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use bt_agents::{Agent, State};
 use bt_i18n::t;
-use bt_ipc::proto::{AgentMsg, PortInfo};
+use bt_ipc::proto::{AgentMsg, PortInfo, QuotaWindow};
 use bt_ipc::{Event, FromHelper, Helper, PaneInfo, ToHelper};
 use futures::channel::mpsc;
 use futures::StreamExt;
@@ -53,6 +53,45 @@ impl Row {
     }
 }
 
+/// Cuota de uso de un agente (de la cuenta, no de una sesión).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quota {
+    pub agent: Agent,
+    pub windows: Vec<QuotaWindow>,
+    /// Segundos Unix de la lectura.
+    pub ts: u64,
+}
+
+/// Fichero en el que se guarda la última cuota conocida, para verla nada más abrir.
+fn quota_cache_path() -> Option<std::path::PathBuf> {
+    bt_config::support_dir().map(|d| d.join("quota.json"))
+}
+
+fn load_quotas() -> Vec<Quota> {
+    let Some(text) = quota_cache_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return Vec::new() };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+    let mut v: Vec<Quota> = items
+        .into_iter()
+        .filter_map(|i| {
+            let agent = Agent::from_id(i.get("agent")?.as_str()?)?;
+            let windows: Vec<QuotaWindow> = serde_json::from_value(i.get("windows")?.clone()).ok()?;
+            Some(Quota { agent, windows, ts: i.get("ts").and_then(serde_json::Value::as_u64).unwrap_or(0) })
+        })
+        .collect();
+    v.sort_by_key(|q| q.agent);
+    v
+}
+
+fn save_quotas(quotas: &[Quota]) {
+    let Some(path) = quota_cache_path() else { return };
+    let items: Vec<serde_json::Value> = quotas.iter().map(|q| serde_json::json!({ "agent": q.agent.id(), "windows": q.windows, "ts": q.ts })).collect();
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, serde_json::Value::Array(items).to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 /// Emisor para el callback del supervisor del auxiliar (que corre en su propio hilo).
 #[derive(Clone)]
 pub struct EventSender(mpsc::UnboundedSender<Event>);
@@ -88,6 +127,9 @@ pub struct AgentsModel {
     notify: Notify,
     alerts: Vec<Alert>,
     badge_sent: Option<Option<u32>>,
+    /// Cuota por agente, ordenada por agente. Sobrevive a un auxiliar caído.
+    quotas: Vec<Quota>,
+    quotas_dirty: bool,
 }
 
 /// `[agents] notify_*` / `dock_badge`.
@@ -145,7 +187,8 @@ impl gpui::Global for Handle {}
 
 /// Instala el modelo y arranca la tarea que consume los eventos del auxiliar.
 pub fn install(cx: &mut App, helper: Option<Arc<Helper>>, events: Events) {
-    let model = cx.new(|_| AgentsModel::new(helper));
+    let quotas = load_quotas();
+    let model = cx.new(|_| AgentsModel { quotas, ..AgentsModel::new(helper) });
     cx.set_global(Handle(model.clone()));
     let mut rx = events.0;
     cx.spawn(async move |cx| {
@@ -159,7 +202,12 @@ pub fn install(cx: &mut App, helper: Option<Arc<Helper>>, events: Events) {
             }
             let m = model.clone();
             if cx.update(|cx| {
-                m.update(cx, |m, cx| m.on_event(ev, cx));
+                m.update(cx, |m, cx| {
+                    m.on_event(ev, cx);
+                    if let Some(q) = m.take_quotas_to_save() {
+                        cx.background_executor().spawn(async move { save_quotas(&q) }).detach();
+                    }
+                });
                 deliver(cx, &m);
             })
             .is_err()
@@ -212,7 +260,19 @@ impl AgentsModel {
             notify: Notify::default(),
             alerts: Vec::new(),
             badge_sent: None,
+            quotas: Vec::new(),
+            quotas_dirty: false,
         }
+    }
+
+    /// Cuotas de los agentes activos (`[agents] enabled`; vacío = todos).
+    pub fn quotas(&self) -> impl Iterator<Item = &Quota> {
+        self.quotas.iter().filter(|q| self.enabled.is_empty() || self.enabled.iter().any(|e| e == q.agent.id()))
+    }
+
+    /// Copia para guardar en disco si la cuota cambió desde la última vez.
+    fn take_quotas_to_save(&mut self) -> Option<Vec<Quota>> {
+        std::mem::take(&mut self.quotas_dirty).then(|| self.quotas.clone())
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -314,6 +374,16 @@ impl AgentsModel {
                     }
                     None => self.rows.push(row),
                 }
+            }
+            Event::Message(FromHelper::Quota { agent, windows, ts }) => {
+                let Some(agent) = Agent::from_id(&agent) else { return false };
+                let q = Quota { agent, windows, ts };
+                match self.quotas.binary_search_by_key(&agent, |q| q.agent) {
+                    Ok(i) if self.quotas[i].windows == q.windows => return false,
+                    Ok(i) => self.quotas[i] = q,
+                    Err(i) => self.quotas.insert(i, q),
+                }
+                self.quotas_dirty = true;
             }
             Event::Message(FromHelper::AgentGone { pane, agent, session }) => {
                 let Some(agent) = Agent::from_id(&agent) else { return false };
@@ -552,6 +622,26 @@ mod tests {
         up(&mut m, "p", "working", "s");
         assert!(m.apply_event(Event::Down { restart_in: std::time::Duration::from_secs(1) }));
         assert!(m.rows().is_empty());
+    }
+
+    fn quota_ev(agent: &str, used: f32) -> Event {
+        Event::Message(FromHelper::Quota { agent: agent.into(), windows: vec![QuotaWindow { id: "five_hour".into(), used, resets_at: 9, minutes: 300 }], ts: 1 })
+    }
+
+    #[test]
+    fn quotas_upsert_survive_the_helper_and_respect_enabled_agents() {
+        let mut m = AgentsModel::new(None);
+        assert!(m.apply_event(quota_ev("codex", 10.0)));
+        assert!(m.apply_event(quota_ev("claude", 20.0)));
+        assert!(!m.apply_event(quota_ev("claude", 20.0)), "sin cambios no se repinta");
+        assert!(!m.apply_event(quota_ev("nope", 1.0)));
+        assert_eq!(m.quotas().map(|q| q.agent).collect::<Vec<_>>(), [Agent::Claude, Agent::Codex]);
+        assert_eq!(m.take_quotas_to_save().map(|q| q.len()), Some(2));
+        assert!(m.take_quotas_to_save().is_none());
+        m.apply_event(Event::Down { restart_in: std::time::Duration::from_secs(1) });
+        assert_eq!(m.quotas().count(), 2);
+        m.configure(&["claude".to_string()]);
+        assert_eq!(m.quotas().map(|q| q.agent).collect::<Vec<_>>(), [Agent::Claude]);
     }
 
     #[test]

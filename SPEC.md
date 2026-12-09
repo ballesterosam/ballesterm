@@ -140,6 +140,7 @@ Con la integración activa y el shell esperando en el prompt (estado entre `133;
 ### 3.5 Barra derecha: Agentes (`⇧⌘A`)
 
 - **Cabecera:** `Agents · N working` (o `· N waiting`, si alguno espera respuesta).
+- **Cuota de uso:** bajo la cabecera, un bloque por agente que publique su cuota (hoy Claude Code y Codex), con una barra por ventana (`5 h`, `Semana`…): porcentaje usado y tiempo hasta el reinicio (`↻ 2 h 10 min`). Una marca vertical en la barra indica cuánto ha pasado de la ventana; si la barra la adelanta, se gasta más deprisa de lo que corre el tiempo. Color: acento; ámbar desde el 75 % o si va más de 15 puntos por delante del tiempo; rojo desde el 90 %. Una ventana ya reiniciada se ve al 0 %. La última cuota conocida se guarda en `quota.json` (carpeta de soporte) para verla nada más abrir. Sin datos, el bloque no aparece.
 - **Filas:** una por sesión de agente en cualquier pestaña o ventana. Cada fila lleva icono, proyecto (nombre del cwd), título de la sesión, estado con punto de color, paso en curso (truncado, completo en tooltip) y tiempo relativo.
 - **Estados:**
 
@@ -667,6 +668,10 @@ struct Block {
 | Grok Build | Proceso + título OSC (sin hooks conocidos) | Heurística de título |
 | Genérico | `ballesterm-hook generic --state working\|waiting\|done --message "…" [--title "…"]` | Directo |
 
+- **Cuota de uso:** es de la cuenta, no de la sesión.
+  - **Claude Code:** solo la publica en el JSON de la status line (`rate_limits.five_hour` / `seven_day`, con `used_percentage` y `resets_at`; solo con suscripción y tras la primera respuesta). La integración añade `statusLine` → `ballesterm-hook claude-status`, que reenvía ese JSON y no imprime nada. Si el usuario ya tiene su propia status line, no se toca (y no hay cuota). `claude-status` funciona también fuera de ballesterm (panel `external`) si hay `hooks.sock`.
+  - **Codex:** el auxiliar lee el final (256 KB) del `~/.codex/sessions/AAAA/MM/DD/rollout-*.jsonl` más reciente al terminar cada turno y al arrancar, en un hilo aparte, y toma el último `rate_limits` (`primary`/`secondary`).
+  - El auxiliar solo envía `quota` cuando cambia.
 - **Instalación:** el comando "Install agent integrations…" (paleta y estado vacío de Agentes) muestra el diff de cada fichero de configuración, pide confirmación y lo aplica de forma idempotente (las entradas llevan la marca `ballesterm`). "Uninstall" las retira. Fuera de ballesterm (sin `BALLESTERM_PANE_ID`), `ballesterm-hook` no hace nada.
 - **Máquina de estados** por sesión, con clave `(pane_id, agent, session_id)`. Transiciones: `Working ⇄ Waiting/NeedsPermission → Done → Working`, y cualquier estado → `Exited` cuando muere el proceso. "Done" se convierte en "Waiting for your message" si el agente sigue vivo más de 2 s tras Stop, salvo que el adaptador diga lo contrario (configurable).
 
@@ -697,6 +702,7 @@ Auxiliar → principal:
 ```json
 {"t":"ports","web":[{"port":3000,"pid":5120,"name":"node","cmd":"next dev","cwd":"/Users/a/Dev/web","pane":"9f…"}],"other":[{"port":5432,"pid":88,"name":"postgres"}]}
 {"t":"agent","pane":"9f…","agent":"claude","session":"abc","state":"working","step":"Read README.md","title":"Refactor auth","ts":1764850000}
+{"t":"quota","agent":"claude","windows":[{"id":"five_hour","used":42.0,"resets_at":1764860000,"minutes":300}],"ts":1764850000}
 {"t":"signal.result","pid":5120,"ok":true,"exited":true}
 {"t":"error","msg":"…"}
 ```

@@ -111,6 +111,23 @@ fn does_nothing_outside_ballesterm() {
 }
 
 #[test]
+fn statusline_works_outside_ballesterm_and_prints_nothing() {
+    let dir = sock_dir("s");
+    let sock = dir.join("h.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let mut child = hook(&sock, None).args(["claude-status"]).stdin(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"{\"rate_limits\":{}}").unwrap();
+    let m = receive(&l);
+    assert_eq!((m.agent.as_str(), m.pane.as_str(), m.stdin.as_str()), ("claude-status", "external", "{\"rate_limits\":{}}"));
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success() && out.stdout.is_empty());
+    // Sin ballesterm abierto (sin socket) sale enseguida.
+    let out = hook(&dir.join("none.sock"), None).args(["claude-status"]).stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success() && out.stdout.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn no_arguments_is_still_a_clean_exit() {
     let dir = sock_dir("f");
     let out = hook(&dir.join("x.sock"), Some("p")).output().unwrap();

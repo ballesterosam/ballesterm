@@ -9,7 +9,11 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 /// Agentes que mandan su información por stdin (el resto la manda por argumentos).
-const STDIN_AGENTS: &[&str] = &["claude", "antigravity"];
+const STDIN_AGENTS: &[&str] = &["claude", "antigravity", "claude-status"];
+/// La status line de Claude Code (cuota de uso): la cuota es de la cuenta, así que también vale
+/// una sesión fuera de ballesterm (sin `BALLESTERM_PANE_ID`), si ballesterm está abierto.
+const STATUS: &str = "claude-status";
+const NO_PANE: &str = "external";
 const STDIN_LIMIT: usize = 64 * 1024;
 /// Tiempo máximo esperando a que el agente cierre el stdin.
 const STDIN_BUDGET: Duration = Duration::from_millis(150);
@@ -22,9 +26,14 @@ fn main() {
 }
 
 fn run() -> Option<()> {
-    let pane = std::env::var("BALLESTERM_PANE_ID").ok().filter(|v| !v.is_empty())?;
     let mut argv = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
     let agent = argv.next()?;
+    let pane = std::env::var("BALLESTERM_PANE_ID").ok().filter(|v| !v.is_empty()).or_else(|| (agent == STATUS).then(|| NO_PANE.to_string()))?;
+    // Sin ballesterm abierto no hay socket: no se lee el stdin para nada.
+    let sock_path = bt_ipc::paths::hooks_socket_path();
+    if agent == STATUS && !sock_path.exists() {
+        return None;
+    }
     let mut want_stdin = STDIN_AGENTS.contains(&agent.as_str());
     let mut args = Vec::new();
     for a in argv {
@@ -39,7 +48,7 @@ fn run() -> Option<()> {
     let msg = HookMsg { agent, pane, args, stdin, ts };
 
     debug_log(&msg);
-    let mut sock = UnixStream::connect(bt_ipc::paths::hooks_socket_path()).ok()?;
+    let mut sock = UnixStream::connect(&sock_path).ok()?;
     sock.set_write_timeout(Some(WRITE_TIMEOUT)).ok()?;
     bt_ipc::write_line(&mut sock, &msg.to_json()).ok()
 }

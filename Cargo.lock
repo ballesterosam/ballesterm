@@ -850,6 +850,7 @@ dependencies = [
  "libc",
  "nucleo-matcher",
  "regex",
+ "serde_json",
  "tracing",
  "unicode-width",
 ]

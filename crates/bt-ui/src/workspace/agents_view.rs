@@ -35,6 +35,68 @@ fn state_label(s: State) -> String {
     }
 }
 
+// --- Cuota de uso ------------------------------------------------------------------------------
+
+/// Nombre corto de la ventana: «5 h», «Semana», «30 d».
+fn quota_label(w: &bt_ipc::proto::QuotaWindow) -> String {
+    match w.minutes {
+        10080 => t!("quota-window-week"),
+        m if m > 0 && m < 1440 => t!("quota-window-hours", n = m.div_ceil(60)),
+        m if m > 0 => t!("quota-window-days", n = m.div_ceil(1440)),
+        _ => match w.id.as_str() {
+            "five_hour" => t!("quota-window-hours", n = 5),
+            "seven_day" => t!("quota-window-week"),
+            id => id.to_string(),
+        },
+    }
+}
+
+/// Tiempo que falta, compacto: «3 d 4 h», «2 h 10 min», «12 min».
+fn time_left(secs: u64) -> String {
+    let (d, h, m) = (secs / 86400, secs % 86400 / 3600, secs % 3600 / 60);
+    match (d, h) {
+        (0, 0) => format!("{} min", m.max(1)),
+        (0, _) if m > 0 => format!("{h} h {m} min"),
+        (0, _) => format!("{h} h"),
+        _ if h > 0 => format!("{d} d {h} h"),
+        _ => format!("{d} d"),
+    }
+}
+
+/// Lo que la UI pinta de una ventana: porcentaje usado (0 si ya se reinició), fracción del tiempo
+/// de la ventana que ha pasado (si se sabe) y segundos que faltan para el reinicio.
+#[derive(Debug, PartialEq)]
+struct QuotaView {
+    used: f32,
+    elapsed: Option<f32>,
+    left: Option<u64>,
+}
+
+fn quota_view(w: &bt_ipc::proto::QuotaWindow, now: u64) -> QuotaView {
+    if w.resets_at == 0 {
+        return QuotaView { used: w.used, elapsed: None, left: None };
+    }
+    if w.resets_at <= now {
+        return QuotaView { used: 0.0, elapsed: None, left: Some(0) };
+    }
+    let left = w.resets_at - now;
+    let elapsed = (w.minutes > 0).then(|| (1.0 - left as f32 / (w.minutes as f32 * 60.0)).clamp(0.0, 1.0));
+    QuotaView { used: w.used, elapsed, left: Some(left) }
+}
+
+/// Color de la barra: rojo desde el 90 %, ámbar desde el 75 % o si se gasta más deprisa de lo que
+/// pasa el tiempo (más de 15 puntos por delante), y el de acento en otro caso.
+fn quota_color(th: &bt_config::theme::Theme, v: &QuotaView) -> u32 {
+    let ahead = v.elapsed.is_some_and(|e| v.used > e * 100.0 + 15.0);
+    if v.used >= 90.0 {
+        th.error
+    } else if v.used >= 75.0 || ahead {
+        th.warning
+    } else {
+        th.accent
+    }
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -316,6 +378,7 @@ impl Workspace {
             .border_color(rgb(th.border))
             .child(div().px_3().pt_3().pb_1().text_size(px(11.)).text_color(rgb(muted)).child(heading))
             .when(!helper_up, |d| d.child(div().px_3().pb_1().text_size(px(11.)).text_color(rgb(th.warning)).child(t!("agents-helper-down"))))
+            .children(self.quota_section(&th, cx))
             .child(body)
             .child(
                 div()
@@ -335,6 +398,44 @@ impl Workspace {
             .text_color(rgb(fg))
             .on_mouse_down(MouseButton::Left, cx.listener(move |ws, _, window, _| window.focus(&ws.agents_focus)))
             .into_any_element()
+    }
+
+    /// Bloque «Cuota de uso»: una barra por ventana de cada agente que la publique. Nada si
+    /// ninguno la ha mandado aún.
+    fn quota_section(&self, th: &bt_config::theme::Theme, cx: &App) -> Option<AnyElement> {
+        let m = self.agents.as_ref()?.read(cx);
+        let now = now_secs();
+        let blocks: Vec<AnyElement> = m
+            .quotas()
+            .filter(|q| !q.windows.is_empty())
+            .map(|q| {
+                let head = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(11.))
+                    .child(div().flex_1().min_w_0().truncate().text_color(rgb(th.fg)).child(q.agent.display_name()))
+                    .child(div().flex_none().text_size(px(10.)).text_color(rgb(th.muted)).child(bt_i18n::relative_time(now.saturating_sub(q.ts))));
+                div().flex().flex_col().gap_1().child(head).children(q.windows.iter().map(|w| quota_bar(th, w, now))).into_any_element()
+            })
+            .collect();
+        if blocks.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .pt_1()
+                .pb_2()
+                .border_b_1()
+                .border_color(rgb(th.border))
+                .child(div().text_size(px(10.)).text_color(rgb(th.muted)).child(t!("quota-heading")))
+                .children(blocks)
+                .into_any_element(),
+        )
     }
 
     fn agent_row(&self, ix: usize, r: &Row, th: &bt_config::theme::Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -434,6 +535,38 @@ impl Workspace {
         cx.stop_propagation();
         cx.notify();
     }
+}
+
+/// Una fila «5 h  [████░░|░░]  42 %  ↻ 2 h 10 min». La marca vertical es cuánto ha pasado de
+/// la ventana: si la barra la adelanta, se está gastando más deprisa de lo que corre el tiempo.
+fn quota_bar(th: &bt_config::theme::Theme, w: &bt_ipc::proto::QuotaWindow, now: u64) -> AnyElement {
+    let v = quota_view(w, now);
+    let color = quota_color(th, &v);
+    let reset = match v.left {
+        Some(0) => t!("quota-reset-done"),
+        Some(s) => t!("quota-resets", t = time_left(s)),
+        None => String::new(),
+    };
+    let track = div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h(px(6.))
+        .rounded_full()
+        .bg(rgb(th.border))
+        .child(div().absolute().top_0().left_0().h_full().rounded_full().w(gpui::relative(v.used / 100.0)).bg(rgb(color)))
+        .when_some(v.elapsed, |d, e| d.child(div().absolute().top(px(-2.)).h(px(10.)).w(px(1.)).left(gpui::relative(e)).bg(rgb(th.fg)).opacity(0.6)));
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(10.))
+        .text_color(rgb(th.muted))
+        .child(div().flex_none().w(px(40.)).truncate().child(quota_label(w)))
+        .child(track)
+        .child(div().flex_none().w(px(32.)).flex().justify_end().text_color(rgb(color)).child(format!("{:.0} %", v.used)))
+        .child(div().flex_none().w(px(76.)).truncate().child(reset))
+        .into_any_element()
 }
 
 impl Workspace {
@@ -713,4 +846,44 @@ pub fn stop_session(cx: &mut App, uuid: &str) {
     };
     // SAFETY: `pgid` > 1 y distinto del shell (validado en `foreground_pgid`); `killpg` no toca memoria.
     unsafe { libc::killpg(pgid, sig) };
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+    use bt_ipc::proto::QuotaWindow;
+
+    fn w(minutes: u32, used: f32, resets_at: u64) -> QuotaWindow {
+        QuotaWindow { id: "x".into(), used, resets_at, minutes }
+    }
+
+    #[test]
+    fn time_left_is_compact() {
+        assert_eq!(time_left(20), "1 min");
+        assert_eq!(time_left(12 * 60), "12 min");
+        assert_eq!(time_left(2 * 3600 + 600), "2 h 10 min");
+        assert_eq!(time_left(3 * 3600), "3 h");
+        assert_eq!(time_left(3 * 86400 + 4 * 3600 + 59), "3 d 4 h");
+        assert_eq!(time_left(2 * 86400), "2 d");
+    }
+
+    #[test]
+    fn view_handles_reset_unknown_and_pace() {
+        // Ventana de 5 h a la que le quedan 4 h: ha pasado un 20 %.
+        let v = quota_view(&w(300, 50.0, 1000 + 4 * 3600), 1000);
+        assert_eq!((v.used, v.left), (50.0, Some(4 * 3600)));
+        assert!((v.elapsed.unwrap() - 0.2).abs() < 1e-4);
+        assert_eq!(quota_view(&w(300, 80.0, 500), 1000), QuotaView { used: 0.0, elapsed: None, left: Some(0) });
+        assert_eq!(quota_view(&w(0, 30.0, 0), 1000), QuotaView { used: 30.0, elapsed: None, left: None });
+    }
+
+    #[test]
+    fn color_thresholds() {
+        let th = bt_config::theme::builtin().into_iter().next().unwrap();
+        let v = |used, elapsed| QuotaView { used, elapsed, left: None };
+        assert_eq!(quota_color(&th, &v(10.0, Some(0.5))), th.accent);
+        assert_eq!(quota_color(&th, &v(70.0, Some(0.5))), th.warning, "por delante del tiempo");
+        assert_eq!(quota_color(&th, &v(76.0, None)), th.warning);
+        assert_eq!(quota_color(&th, &v(95.0, Some(0.99))), th.error);
+    }
 }
