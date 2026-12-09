@@ -44,6 +44,8 @@ actions!(
         ResizePaneUp, ResizePaneDown, ZoomPane, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, GotoTab9
     ]
 );
+// Menú «Ver»: abren o cierran el panel sin más (los atajos, en cambio, alternan el foco).
+actions!(view, [PanelTabs, PanelWiki, PanelPorts, PanelAgents]);
 
 pub const TITLEBAR_HEIGHT: f32 = 28.;
 
@@ -1380,6 +1382,10 @@ impl Render for Workspace {
             // Una sola pestaña y un panel: cerrar el panel cierra la ventana (y la app).
             .on_action(cx.listener(|ws, _: &ToggleAgents, window, cx| ws.toggle_right(RightPanel::Agents, window, cx)))
             .on_action(cx.listener(|ws, _: &ToggleWiki, window, cx| ws.toggle_wiki(window, cx)))
+            .on_action(cx.listener(|ws, _: &PanelTabs, window, cx| ws.panel_left(LeftView::Tabs, window, cx)))
+            .on_action(cx.listener(|ws, _: &PanelWiki, window, cx| ws.panel_left(LeftView::Wiki, window, cx)))
+            .on_action(cx.listener(|ws, _: &PanelPorts, window, cx| ws.panel_right(RightPanel::Ports, window, cx)))
+            .on_action(cx.listener(|ws, _: &PanelAgents, window, cx| ws.panel_right(RightPanel::Agents, window, cx)))
             .on_action(cx.listener(|ws, _: &WikiNewNote, window, cx| ws.wiki_new(false, window, cx)))
             .on_action(cx.listener(|ws, _: &WikiNewFolder, window, cx| ws.wiki_new(true, window, cx)))
             .on_action(cx.listener(|ws, _: &WikiOpen, window, cx| ws.open_quick(false, window, cx)))

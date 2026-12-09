@@ -298,3 +298,10 @@ session-missing = La sesión «{ $name }» ya no existe
 session-delete = Eliminar sesión
 session-delete-confirm = ¿Eliminar la sesión «{ $name }»? No se puede deshacer.
 session-delete-ok = Eliminar
+
+# Menú Ver
+menu-view = Ver
+menu-panel-tabs = Abrir o cerrar pestañas
+menu-panel-wiki = Abrir o cerrar la wiki
+menu-panel-ports = Abrir o cerrar puertos
+menu-panel-agents = Abrir o cerrar agentes

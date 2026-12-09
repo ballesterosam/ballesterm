@@ -298,3 +298,10 @@ session-missing = Session “{ $name }” no longer exists
 session-delete = Delete session
 session-delete-confirm = Delete session “{ $name }”? This can't be undone.
 session-delete-ok = Delete
+
+# View menu
+menu-view = View
+menu-panel-tabs = Toggle tabs
+menu-panel-wiki = Toggle wiki
+menu-panel-ports = Toggle ports
+menu-panel-agents = Toggle agents

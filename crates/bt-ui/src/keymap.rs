@@ -118,7 +118,27 @@ pub fn bind_all(cx: &mut App, overrides: &BTreeMap<String, String>) -> Vec<Strin
         if let Some(kb) = binding(b.action, &b.keys, b.context) {
             out.push(kb);
         }
+        if let Some(kb) = menu_hint(b.action, &b.keys) {
+            out.push(kb);
+        }
     }
     cx.bind_keys(out);
     warnings
+}
+
+/// Contexto que ningún elemento declara: un atajo con él nunca se dispara.
+const MENU_HINT_CONTEXT: &str = "BtMenuHint";
+
+/// Las entradas del menú «Ver» muestran el atajo de su acción equivalente. GPUI enseña en el menú
+/// la primera combinación de la acción aunque su contexto no encaje, así que se registra la misma
+/// tecla en un contexto muerto: el menú la muestra y el teclado sigue con la acción de siempre.
+fn menu_hint(id: &str, keys: &str) -> Option<KeyBinding> {
+    let ctx = Some(MENU_HINT_CONTEXT);
+    Some(match id {
+        "sidebar.toggle_left" => KeyBinding::new(keys, workspace::PanelTabs, ctx),
+        "sidebar.wiki" => KeyBinding::new(keys, workspace::PanelWiki, ctx),
+        "sidebar.ports" => KeyBinding::new(keys, workspace::PanelPorts, ctx),
+        "sidebar.agents" => KeyBinding::new(keys, workspace::PanelAgents, ctx),
+        _ => return None,
+    })
 }

@@ -265,6 +265,26 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Menú «Ver»: abre la barra izquierda en la vista pedida, o la cierra si ya la muestra.
+    pub(super) fn panel_left(&mut self, view: LeftView, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar && self.left == view {
+            if view == LeftView::Wiki {
+                self.wiki_blur(window, cx);
+            }
+            self.sidebar = false;
+            self.save_state(cx);
+            return cx.notify();
+        }
+        match view {
+            LeftView::Wiki => self.show_wiki(window, cx),
+            LeftView::Tabs => {
+                self.sidebar = true;
+                self.show_tabs(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn show_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.left = LeftView::Tabs;
         self.wiki.edit = None;

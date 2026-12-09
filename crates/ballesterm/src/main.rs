@@ -219,6 +219,16 @@ fn install_menus(cx: &mut App) {
                 MenuItem::os_action(t!("menu-select-all"), bt_ui::terminal::SelectAll, OsAction::SelectAll),
             ],
         },
+        Menu {
+            name: t!("menu-view").into(),
+            items: vec![
+                MenuItem::action(t!("menu-panel-tabs"), bt_ui::workspace::PanelTabs),
+                MenuItem::action(t!("menu-panel-wiki"), bt_ui::workspace::PanelWiki),
+                MenuItem::separator(),
+                MenuItem::action(t!("menu-panel-ports"), bt_ui::workspace::PanelPorts),
+                MenuItem::action(t!("menu-panel-agents"), bt_ui::workspace::PanelAgents),
+            ],
+        },
         Menu { name: t!("menu-sessions").into(), items: session_items },
         Menu { name: t!("menu-shell").into(), items: vec![MenuItem::action(t!("menu-new-window"), NewWindow), MenuItem::action(t!("tab-new"), bt_ui::workspace::NewTab), MenuItem::action(t!("pane-split-right"), bt_ui::workspace::SplitRight), MenuItem::action(t!("pane-split-down"), bt_ui::workspace::SplitDown), MenuItem::action(t!("menu-close"), bt_ui::workspace::ClosePane)] },
     ]);

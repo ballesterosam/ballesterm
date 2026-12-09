@@ -124,6 +124,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Menú «Ver»: abre el panel derecho pedido, o lo cierra si ya está abierto.
+    pub(super) fn panel_right(&mut self, panel: RightPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right == Some(panel) {
+            self.close_right(window, cx);
+        } else {
+            self.right = Some(panel);
+            self.sync_watch(cx);
+            window.focus(&self.agents_focus);
+        }
+        cx.notify();
+    }
+
     fn close_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.right = None;
         self.sync_watch(cx);
